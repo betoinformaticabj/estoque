@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex,nofollow">
-<!-- versão 2026-12-05 -->
+<!-- versão 2026-12-05b -->
 <title>Estoque · Beto Informática</title>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
@@ -1715,9 +1715,11 @@ function prepImport(r, vinc, dup) {
 const dataLocalISO = (d) => { const x = d ? new Date(d.length === 10 ? d + 'T12:00:00' : d) : new Date(); return isNaN(x) ? hojeISO() : x.getFullYear() + '-' + String(x.getMonth() + 1).padStart(2, '0') + '-' + String(x.getDate()).padStart(2, '0'); };
 const maisDiasDe = (iso, n) => { const d = new Date(iso + 'T12:00:00'); d.setDate(d.getDate() + n); return dataLocalISO(d.toISOString()); };
 const ixTotal = (r) => r2(r.itens.reduce((s, it) => s + it.qtd * it.preco, 0));
+// item fica sem vínculo com produto: escolhido no item, ou a venda inteira marcada "Não mexe no estoque"
+const ixSemVinc = (r, it) => it.tipo === 'produto' && (r.bx === 'nao' || it.semVinc);
 // este item vai sair do estoque? (nunca deixa o estoque negativo)
 function ixBx(r, it) {
-  if (it.tipo !== 'produto' || !it.pid) return false;
+  if (it.tipo !== 'produto' || !it.pid || ixSemVinc(r, it)) return false;
   const p = prod(it.pid); if (!p || p.estoque < it.qtd) return false;
   if (r.bx === 'sim') return true;
   if (r.bx === 'item') return it.baixar !== false;
@@ -1754,6 +1756,9 @@ function telaImport() {
           <optgroup label="Todos os serviços">${servicos.filter((x) => x.ativo).map((x) => `<option value="${x.id}" ${it.sugs.some((y) => y.s.id === x.id) ? '' : sel(it.sid, x.id)}>${esc(x.nome)}</option>`).join('')}</optgroup></select></label>
         <label>Descrição na venda<input value="${esc(it.desc)}" oninput="ix.fila[ix.i].itens[${k}].desc=this.value"></label>
       </div></div>`;
+    if (r.bx === 'nao') return `<div style="border:1px solid var(--line);border-radius:10px;padding:10px;margin-bottom:8px">
+      <b>${esc(it.xProd)}</b> <span class="muted" style="font-size:12px">cód. ${esc(it.cProd || '—')}</span>${valor}
+      <div style="font-size:12px;margin-top:4px" class="muted"><span class="tag">Sem vínculo</span> Entra só como item da venda, com a descrição da nota. Não mexe no estoque e não fica ligado a nenhum produto.</div></div>`;
     const p = it.pid ? prod(it.pid) : null;
     const semQtd = p && p.estoque < it.qtd, vaiBaixar = ixBx(r, it);
     return `<div style="border:1px solid ${it.pid || it.semVinc ? 'var(--line)' : '#f0b44c'};border-radius:10px;padding:10px;margin-bottom:8px">
@@ -1804,7 +1809,7 @@ function telaImport() {
     <div class="card"><h3 style="margin-top:0">👤 Cliente</h3>${cliHtml}</div>
     ${temProd ? `<div class="card" style="border-left:4px solid ${r.bx ? 'var(--line)' : '#f0b44c'}"><h3 style="margin-top:0">📦 Esta venda mexe no estoque?</h3>
       <label class="chk"><input type="radio" name="ix_bx" ${r.bx === 'sim' ? 'checked' : ''} onchange="ixBxModo('sim')"> <span><b>Sim</b> — dar baixa nos produtos que saíram agora</span></label>
-      <label class="chk"><input type="radio" name="ix_bx" ${r.bx === 'nao' ? 'checked' : ''} onchange="ixBxModo('nao')"> <span><b>Não</b> — só registrar a venda, o estoque não muda (produto já tinha saído / não está no estoque)</span></label>
+      <label class="chk"><input type="radio" name="ix_bx" ${r.bx === 'nao' ? 'checked' : ''} onchange="ixBxModo('nao')"> <span><b>Não</b> — só registrar a venda: o estoque não muda e <b>não precisa escolher produto</b> (produto já tinha saído / não está no estoque)</span></label>
       <label class="chk"><input type="radio" name="ix_bx" ${r.bx === 'item' ? 'checked' : ''} onchange="ixBxModo('item')"> <span><b>Escolher produto por produto</b></span></label>
       <div class="hint" style="margin-top:4px">O estoque nunca fica negativo: se não tiver a quantidade, aquele produto não baixa.</div></div>` : ''}
     <div class="card"><h3 style="margin-top:0">${temProd ? '📦 Produtos' : '🔧 Serviço'}</h3>${itHtml}
@@ -1841,7 +1846,7 @@ async function ixImportar() {
   const r = ix.fila[ix.i], T = ixTotal(r);
   if (r.cliente && !r.cli.modo) return toast('Confirme o cliente: escolha um dos parecidos, outro cadastrado ou "cliente novo"', 'erro');
   if (r.cli.modo === 'existente' && !r.cli.id) return toast('Escolha qual cliente cadastrado', 'erro');
-  const semProd = r.itens.findIndex((it) => it.tipo === 'produto' && !it.pid && !it.semVinc);
+  const semProd = r.itens.findIndex((it) => it.tipo === 'produto' && !it.pid && !ixSemVinc(r, it));
   if (semProd >= 0) return toast(`Escolha o produto do estoque para "${r.itens[semProd].xProd}" (ou "Não vincular")`, 'erro');
   if (r.itens.some((it) => it.tipo === 'servico' && !String(it.desc || '').trim())) return toast('Preencha a descrição do serviço', 'erro');
   if (r.itens.some((it) => it.tipo === 'produto') && !r.bx) return toast('Responda se esta venda mexe no estoque', 'erro');
@@ -1864,7 +1869,7 @@ async function ixImportar() {
     cliente_novo: r.cli.modo === 'novo' && c ? { nome: c.nome, documento: c.documento, endereco: c.endereco, cidade: c.cidade, uf: c.uf, telefone: c.telefone, email: c.email } : null,
     cliente_atualizar: r.cli.modo === 'existente' && c ? { documento: c.documento, endereco: c.endereco, cidade: c.cidade, uf: c.uf, telefone: c.telefone, email: c.email, nome: r.cli.nomeNota ? c.nome : null } : null,
     itens: r.itens.map((it) => it.tipo === 'produto'
-      ? (it.semVinc ? { tipo: 'produto', produto_id: null, descricao: it.xProd, quantidade: it.qtd, preco_unit: it.preco }
+      ? (ixSemVinc(r, it) ? { tipo: 'produto', produto_id: null, descricao: it.xProd, quantidade: it.qtd, preco_unit: it.preco }
         : { tipo: 'produto', produto_id: it.pid, quantidade: it.qtd, preco_unit: it.preco, codigo_xml: it.cProd || it.cEAN || null, baixar: ixBx(r, it) })
       : { tipo: 'servico', servico_id: it.sid, descricao: it.desc.trim(), quantidade: it.qtd, preco_unit: it.preco, chave_xml: it.sid ? it.chaveS : null }),
     pagamento: r.pg === 'caixa' ? { modo: 'caixa', data_caixa: r.dataCx, pagamentos: r.pgs.map((g) => ({ forma: g.forma, banco_id: g.banco || bancoPadrao(), valor: r2(g.valor) })) }
@@ -1878,7 +1883,7 @@ async function ixImportar() {
   ix.feitos.push({ id: data.id, modelo: r.modelo, numero: r.numero, total: data.total, cliente: r.cli.modo === 'novo' ? c.nome : r.cli.id ? (r.cli.nomeNota ? c.nome : cli(r.cli.id)?.nome) : 'Consumidor' });
   // aprende os vínculos para as próximas notas desta mesma importação
   r.itens.forEach((it) => {
-    if (it.tipo === 'produto' && it.pid && (it.cProd || it.cEAN)) ix.vinc.push({ tipo: 'produto', chave: it.cProd || it.cEAN, alvo_id: it.pid });
+    if (it.tipo === 'produto' && it.pid && !ixSemVinc(r, it) && (it.cProd || it.cEAN)) ix.vinc.push({ tipo: 'produto', chave: it.cProd || it.cEAN, alvo_id: it.pid });
     if (it.tipo === 'servico' && it.sid) ix.vinc.push({ tipo: 'servico', chave: it.chaveS, alvo_id: it.sid });
   });
   if (r.cli.modo === 'novo' || r.cliente) clientes = await fetchAll(() => sb.from('clientes').select('*').order('nome'));
