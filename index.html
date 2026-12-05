@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex,nofollow">
-<!-- versão 2026-11-26 -->
+<!-- versão 2026-12-05 -->
 <title>Estoque · Beto Informática</title>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
@@ -330,9 +330,9 @@ function bindPicker(id, buscar, escolher) {
   });
   inp.addEventListener('blur', () => setTimeout(() => drop.classList.add('hide'), 150));
 }
-function buscaProdutos(t, max = 20) {
+function buscaProdutos(t, max = 20, soComEstoque = false) {
   const ws = norm(t).split(/\s+/).filter(Boolean);
-  return produtos.filter((p) => p.ativo && ws.every((w) => norm(`${p.nome} ${p.codigo || ''} ${p.marca || ''} ${p.categoria || ''}`).includes(w)))
+  return produtos.filter((p) => p.ativo && (!soComEstoque || p.estoque > 0) && ws.every((w) => norm(`${p.nome} ${p.codigo || ''} ${p.marca || ''} ${p.categoria || ''}`).includes(w)))
     .slice(0, max).map((p) => ({
       v: p, l: `<b>${esc(p.nome)}</b><br><small>${esc([p.categoria, p.marca, p.codigo].filter(Boolean).join(' · '))}</small>`,
       r: `<span class="tag ${p.estoque <= 0 ? 'bad' : ''}">${p.estoque} ${esc(p.unidade)}</span><br><small>Var. ${brl(p.preco_varejo)}</small>`
@@ -542,17 +542,20 @@ function telaProdutos() {
       <input id="fb" placeholder="🔎 Buscar por nome, código, marca..." oninput="listaProdutos()">
       <select id="fc" onchange="listaProdutos()"><option value="">Todas as categorias</option>${categorias().map((c) => `<option>${esc(c)}</option>`).join('')}</select>
       <label class="chk"><input type="checkbox" id="fbx" onchange="listaProdutos()"> Só estoque baixo</label>
+      <label class="chk" title="Produtos com estoque 0 ficam escondidos (sem precisar inativar)"><input type="checkbox" id="fz" ${prodZerados ? 'checked' : ''} onchange="prodZerados=this.checked;listaProdutos()"> Mostrar zerados</label>
       ${isAdmin ? `<label class="chk"><input type="checkbox" id="fin" onchange="listaProdutos()"> Mostrar inativos</label>` : ''}
     </div>
     <div class="card" id="lprod"></div>`;
   listaProdutos();
 }
+let prodZerados = false;
 function listaProdutos() {
   const ws = norm($('#fb').value).split(/\s+/).filter(Boolean), cat = $('#fc').value, bx = $('#fbx').checked, inat = $('#fin')?.checked;
-  const l = produtos.filter((p) => (inat || p.ativo) && (!cat || p.categoria === cat)
+  const zer = produtos.filter((p) => (inat || p.ativo) && p.estoque <= 0).length;
+  const l = produtos.filter((p) => (inat || p.ativo) && (!cat || p.categoria === cat) && (prodZerados || bx || p.estoque > 0)
     && (!bx || p.estoque <= 0 || (p.estoque_minimo > 0 && p.estoque <= p.estoque_minimo))
     && ws.every((w) => norm(`${p.nome} ${p.codigo || ''} ${p.marca || ''} ${p.categoria || ''}`).includes(w)));
-  $('#lprod').innerHTML = !l.length ? `<p class="muted">${produtos.length ? 'Nenhum produto encontrado.' : 'Nenhum produto cadastrado ainda.' + (isAdmin ? ' Clique em "+ Novo produto" ou "Importar lista".' : '')}</p>` : `
+  $('#lprod').innerHTML = !l.length ? `<p class="muted">${produtos.length ? 'Nenhum produto encontrado.' + (!prodZerados && zer ? ' Há produtos zerados escondidos — marque "Mostrar zerados".' : '') : 'Nenhum produto cadastrado ainda.' + (isAdmin ? ' Clique em "+ Novo produto" ou "Importar lista".' : '')}</p>` : `
     <table class="tbl"><thead><tr><th>Produto</th><th class="num">Estoque</th>${isAdmin ? '<th class="num">Custo final</th>' : ''}<th class="num">Atacado</th><th class="num">Varejo</th></tr></thead>
     <tbody>${l.map((p) => {
       const b = p.estoque <= 0 ? 'bad' : (p.estoque_minimo > 0 && p.estoque <= p.estoque_minimo) ? 'warn' : 'ok';
@@ -563,7 +566,7 @@ function listaProdutos() {
         <td class="num" data-l="Atacado">${brl(p.preco_atacado)}</td>
         <td class="num" data-l="Varejo"><b>${brl(p.preco_varejo)}</b></td></tr>`;
     }).join('')}</tbody></table>
-    <p class="hint">${l.length} produto(s)</p>`;
+    <p class="hint">${l.length} produto(s)${!prodZerados && !bx && zer ? ` · ${zer} produto(s) zerado(s) escondido(s) — marque <b>Mostrar zerados</b> para ver` : ''}</p>`;
 }
 
 function formProduto(id) {
@@ -1147,7 +1150,7 @@ function telaVender() {
       </div>
     </div>`;
   renderCliVenda();
-  bindPicker('vd_busca', (t) => sd ? buscaProdutos(t) : [...buscaServicos(t, 8), ...buscaProdutos(t)], (p) => { if (p.__svc) addServicoVenda(p); else addItemVenda(p); $('#vd_busca').value = ''; });
+  bindPicker('vd_busca', (t) => sd ? buscaProdutos(t, 20, true) : [...buscaServicos(t, 8), ...buscaProdutos(t, 20, true)], (p) => { if (p.__svc) addServicoVenda(p); else addItemVenda(p); $('#vd_busca').value = ''; });
   renderPagVenda();
   renderItensVenda();
 }
@@ -1761,7 +1764,7 @@ function telaImport() {
           <option value="">— escolher produto —</option>
           <option value="-1" ${it.semVinc ? 'selected' : ''}>➖ Não vincular — não tenho no estoque (só registrar na venda)</option>
           ${it.sugs.length ? `<optgroup label="Parecidos">${it.sugs.map((x) => `<option value="${x.p.id}" ${sel(it.pid, x.p.id)}>${esc(x.p.nome)} (${Math.round(x.sc * 100)}% · estoque ${x.p.estoque})</option>`).join('')}</optgroup>` : ''}
-          <optgroup label="Todos os produtos">${produtos.filter((x) => x.ativo || x.id === it.pid).sort((a, b) => a.nome.localeCompare(b.nome)).map((x) => `<option value="${x.id}" ${it.sugs.some((y) => y.p.id === x.id) ? '' : sel(it.pid, x.id)}>${esc(x.nome)} (estoque ${x.estoque})</option>`).join('')}</optgroup>
+          <optgroup label="Todos os produtos (com estoque)">${produtos.filter((x) => (x.ativo && x.estoque > 0) || x.id === it.pid).sort((a, b) => a.nome.localeCompare(b.nome)).map((x) => `<option value="${x.id}" ${it.sugs.some((y) => y.p.id === x.id) ? '' : sel(it.pid, x.id)}>${esc(x.nome)} (estoque ${x.estoque})</option>`).join('')}</optgroup>
         </select></label>
       ${it.semVinc ? '<div style="font-size:12px;margin-top:4px" class="muted">Entra só como item da venda, com a descrição da nota. <b>Não mexe no estoque</b> e não fica ligado a nenhum produto.</div>'
         : p ? `<div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;font-size:13px;margin-top:6px">
