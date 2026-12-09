@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex,nofollow">
-<!-- versão 2026-12-05b -->
+<!-- versão 2026-12-09a -->
 <title>Estoque · Beto Informática</title>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
@@ -170,6 +170,11 @@ textarea{min-height:64px;resize:vertical}
 .rc-prev p{margin:0 0 14px;text-indent:1.6em}
 .rc-ass{text-align:center;margin:26px 0 10px}.rc-ass img{width:200px;display:block;margin:0 auto -6px}.rc-ass div{border-top:1px solid #333;width:240px;margin:auto;padding-top:3px;font-size:11px;color:#555}
 .rc-foot{border-top:1.5px solid #666;margin-top:22px;padding-top:6px;text-align:center;font-size:11px}.rc-foot i{color:#444}
+.rp-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(270px,1fr));gap:10px}
+.rp-item{display:flex;gap:12px;align-items:flex-start;text-align:left;border:1px solid var(--line);background:#fff;border-radius:10px;padding:12px;cursor:pointer}
+.rp-item:hover{border-color:var(--blue);box-shadow:0 2px 8px rgba(0,0,0,.08)}
+.rp-item .rp-ic{font-size:24px;line-height:1}
+.rp-item small{display:block;margin-top:3px;font-size:12px}
 #print-area{display:none}
 @media print{
   body>*:not(#print-area){display:none!important}
@@ -2987,7 +2992,41 @@ async function excluirConta(id, tipo) {
 }
 
 /* ====================== RELATÓRIOS ====================== */
-let relTipo = 'vendas';
+let relTipo = 'prontos';
+let relPronto = null;   // id do relatório pronto aberto
+let relPF = { cliente: '', categoria: '', itemTipo: '', banco: '', situacao: '' };
+const RF0 = { cliente: '', categoria: '', itemTipo: '', banco: '', catfin: '', situacao: '', contaTipo: 'ambos' };
+/* Relatórios prontos: cada um mostra/imprime só uma parte (b = base, sec = seções, res = resumo, f = filtros) */
+const RP = [
+  { g: '🛒 Vendas', id: 'vend_periodo', ic: '🧾', nome: 'Vendas do período', desc: 'Lista de todas as vendas, com o total.', b: 'vendas', sec: ['Lista de vendas'], res: ['Vendas', 'Faturamento', 'Ticket médio'], f: ['cliente'] },
+  { g: '🛒 Vendas', id: 'vend_detalhe', ic: '📋', nome: 'Vendas detalhadas (com itens)', desc: 'Cada venda com os produtos e serviços que saíram.', b: 'vendas', sec: ['Vendas detalhadas (com itens)'], res: ['Vendas', 'Faturamento'], f: ['cliente', 'itemTipo'] },
+  { g: '🛒 Vendas', id: 'vend_cliente', ic: '👥', nome: 'Vendas por cliente', desc: 'Ranking: quanto cada cliente comprou.', b: 'vendas', sec: ['Por cliente'], res: ['Vendas', 'Faturamento', 'Lucro das vendas'], f: [] },
+  { g: '🛒 Vendas', id: 'extrato_cli', ic: '👤', nome: 'Extrato de um cliente', desc: 'O que o cliente comprou e o que ainda deve. Sem custo e lucro — pode entregar ao cliente.', b: 'vendas', sec: ['Vendas detalhadas (com itens)', 'Contas em aberto do cliente'], res: ['Vendas', 'Faturamento', 'Em aberto (deve)'], f: ['cliente'], precisa: 'cliente' },
+  { g: '🛒 Vendas', id: 'mais_vendidos', ic: '🏆', nome: 'Produtos mais vendidos', desc: 'Ranking dos produtos por quantidade vendida.', b: 'vendas', fix: { itemTipo: 'produto' }, sec: ['Mais vendidos'], res: ['Produtos vendidos (un)', 'Faturamento em produtos'], f: ['categoria'] },
+  { g: '🛒 Vendas', id: 'servicos', ic: '🔧', nome: 'Serviços realizados', desc: 'Serviços feitos no período, resumo e lista.', b: 'vendas', fix: { itemTipo: 'servico' }, sec: ['Por serviço', 'Serviços feitos (detalhado)'], res: ['Serviços feitos', 'Faturamento em serviços'], f: [] },
+  { g: '🛒 Vendas', id: 'vend_dia', ic: '📅', nome: 'Vendas por dia', desc: 'Quanto vendeu em cada dia.', b: 'vendas', sec: ['Por dia'], res: ['Vendas', 'Faturamento', 'Lucro das vendas'], f: [] },
+  { g: '🛒 Vendas', id: 'vend_pag', ic: '💳', nome: 'Vendas por forma de pagamento', desc: 'Dinheiro, Pix, cartão, a prazo…', b: 'vendas', sec: ['Por forma de pagamento'], res: ['Vendas', 'Faturamento'], f: [] },
+  { g: '🛒 Vendas', id: 'vend_cat', ic: '🗂', nome: 'Vendas por categoria', desc: 'Toner, cartucho, periféricos, serviços…', b: 'vendas', sec: ['Produtos por categoria', 'Serviços por categoria'], res: ['Faturamento em produtos', 'Faturamento em serviços'], f: [] },
+  { g: '🛒 Vendas', id: 'vend_vendedor', ic: '🧑‍💼', nome: 'Vendas por vendedor', desc: 'Quanto cada usuário vendeu.', b: 'vendas', sec: ['Por vendedor'], res: ['Vendas', 'Faturamento'], f: [] },
+  { g: '🛒 Vendas', id: 'lucro', ic: '📈', nome: 'Lucro do período', desc: 'Faturamento, custo, lucro e margem — produtos x serviços.', b: 'vendas', sec: ['Produtos x serviços'], res: null, f: [] },
+  { g: '🛒 Vendas', id: 'saidas', ic: '📤', nome: 'Saídas sem venda', desc: 'Produtos entregues sem venda e o custo deles.', b: 'vendas', sec: ['Saídas sem venda'], res: ['Custo das saídas sem venda'], f: [] },
+  { g: '📦 Estoque', id: 'est_baixo', ic: '⚠️', nome: 'Estoque baixo / zerado', desc: 'O que está acabando, quanto saiu no período e sugestão de compra.', b: 'estoque', sec: ['Estoque baixo / zerado'], res: ['Estoque baixo / zerado'], f: ['categoria'], obsPer: 'O período serve para contar quanto saiu de cada produto.' },
+  { g: '📦 Estoque', id: 'reposicao', ic: '🔁', nome: 'Reposição', desc: 'O que saiu no período e quanto custa repor.', b: 'estoque', sec: ['Reposição — produtos que saíram no período (quanto custa repor)'], res: ['Custo para repor o que saiu no período', 'Valor vendido desses produtos'], f: ['categoria'] },
+  { g: '📦 Estoque', id: 'posicao', ic: '💰', nome: 'Posição e valor do estoque', desc: 'Quantidade de cada produto e quanto vale o estoque.', b: 'estoque', sec: ['Posição atual do estoque'], res: ['Produtos', 'Unidades em estoque', 'Estoque a preço de custo', 'Estoque a preço de varejo'], f: ['categoria', 'situacao'], semPer: true },
+  { g: '📦 Estoque', id: 'contagem', ic: '✍️', nome: 'Folha de contagem do estoque', desc: 'Lista para imprimir e conferir o estoque na prateleira.', b: 'estoque', sec: ['Folha de contagem'], res: [], f: ['categoria', 'situacao'], semPer: true },
+  { g: '📦 Estoque', id: 'parados', ic: '💤', nome: 'Produtos parados', desc: 'Com estoque e sem nenhuma venda no período.', b: 'estoque', sec: ['Produtos parados (com estoque e sem venda no período)'], res: [], f: ['categoria'] },
+  { g: '📦 Estoque', id: 'movimentacao', ic: '🔄', nome: 'Movimentação do estoque', desc: 'Entradas, vendas, saídas e ajustes de cada produto.', b: 'estoque', sec: ['Movimentação no período'], res: [], f: ['categoria'] },
+  { g: '💵 Financeiro', id: 'fluxo', ic: '💵', nome: 'Fluxo de caixa (extrato)', desc: 'Entradas e saídas dia a dia, com o saldo.', b: 'caixa', sec: ['Extrato com saldo'], res: ['Entradas', 'Saídas', 'Resultado'], f: ['banco'] },
+  { g: '💵 Financeiro', id: 'caixa_cat', ic: '🗂', nome: 'Entradas e saídas por categoria', desc: 'Para onde foi e de onde veio o dinheiro.', b: 'caixa', sec: ['Entradas por categoria', 'Saídas por categoria'], res: ['Entradas', 'Saídas', 'Resultado'], f: ['banco'] },
+  { g: '💵 Financeiro', id: 'saldos', ic: '🏦', nome: 'Saldo das contas / bancos', desc: 'Saldo no início, entradas, saídas e saldo no fim.', b: 'caixa', sec: ['Por conta / banco'], res: ['Saldo final (contas)'], f: [] },
+  { g: '💵 Financeiro', id: 'caixa_mes', ic: '📆', nome: 'Resultado por mês', desc: 'Entradas x saídas de cada mês.', b: 'caixa', sec: ['Por mês'], res: ['Entradas', 'Saídas', 'Resultado'], f: ['banco'] },
+  { g: '📑 Contas', id: 'receber', ic: '📥', nome: 'Contas a receber', desc: 'Tudo que os clientes devem (vencidas e a vencer).', b: 'contas', fix: { contaTipo: 'receber' }, sec: ['Contas a receber em aberto'], res: ['A receber em aberto', 'Vencidas'], f: [], semPer: true },
+  { g: '📑 Contas', id: 'pagar', ic: '📤', nome: 'Contas a pagar', desc: 'Tudo que você deve (vencidas e a vencer).', b: 'contas', fix: { contaTipo: 'pagar' }, sec: ['Contas a pagar em aberto'], res: ['A pagar em aberto', 'Vencidas'], f: [], semPer: true },
+  { g: '📑 Contas', id: 'vencidas', ic: '⏰', nome: 'Contas vencidas', desc: 'A pagar e a receber que já passaram do vencimento.', b: 'contas', sec: ['Vencidas (todas, até hoje)'], res: ['Vencidas'], f: [], semPer: true },
+  { g: '📑 Contas', id: 'recebidos', ic: '✅', nome: 'Recebimentos do período', desc: 'O que você recebeu de contas a receber.', b: 'contas', fix: { contaTipo: 'receber' }, sec: ['Pagamentos / recebimentos no período (inclui parciais)'], res: ['Recebido no período'], f: [] },
+  { g: '📑 Contas', id: 'pagos', ic: '💸', nome: 'Pagamentos do período', desc: 'O que você pagou de contas a pagar.', b: 'contas', fix: { contaTipo: 'pagar' }, sec: ['Pagamentos / recebimentos no período (inclui parciais)'], res: ['Pago no período'], f: [] },
+];
+const RELB = { vendas: () => relVendas(), estoque: () => relEstoque(), caixa: () => relCaixa(), contas: () => relContas() };
 let relFil = { ini: '', fim: '', cliente: '', categoria: '', itemTipo: '', banco: '', catfin: '', situacao: '', contaTipo: 'ambos' };
 let relAtual = null;
 const pctFmt = (n) => (isFinite(n) ? pct(n) : '—');
@@ -3002,7 +3041,7 @@ function relPeriodo(q) {
 async function telaRelatorios() {
   if (!relFil.ini) { relPeriodo('mes'); return; }
   if (!bancos.length) { try { await carregarBancos(); } catch (e) { } }
-  const T = [['vendas', '🛒 Vendas'], ['estoque', '📦 Estoque'], ['caixa', '💵 Fluxo de caixa'], ['contas', '📑 Contas a pagar/receber'], ['pedido', '📝 Pedido de compra']];
+  const T = [['prontos', '🖨 Relatórios prontos'], ['vendas', '🛒 Vendas'], ['estoque', '📦 Estoque'], ['caixa', '💵 Fluxo de caixa'], ['contas', '📑 Contas a pagar/receber'], ['pedido', '📝 Pedido de compra']];
   const cats = catsFinProd();
   const filtros = {
     vendas: `<select onchange="relFil.cliente=this.value;gerarRel()"><option value="">Todos os clientes</option><option value="0" ${relFil.cliente === '0' ? 'selected' : ''}>Consumidor (sem cadastro)</option>${clientes.map((c) => `<option value="${c.id}" ${relFil.cliente == c.id ? 'selected' : ''}>${esc(c.nome)}</option>`).join('')}</select>
@@ -3014,8 +3053,9 @@ async function telaRelatorios() {
             <select onchange="relFil.catfin=this.value;gerarRel()"><option value="">Todas as categorias</option>${[...new Set(catsFin.map((c) => c.nome))].map((c) => `<option ${relFil.catfin === c ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select>`,
     contas: `<select onchange="relFil.contaTipo=this.value;gerarRel()">${[['ambos', 'A pagar e a receber'], ['pagar', 'Só a pagar'], ['receber', 'Só a receber']].map(([v, t]) => `<option value="${v}" ${relFil.contaTipo === v ? 'selected' : ''}>${t}</option>`).join('')}</select>`,
   };
-  const abasRel = `<div class="seg" style="max-width:1000px;overflow-x:auto">${T.map(([v, t]) => `<button class="${relTipo === v ? 'on' : ''}" onclick="relTipo='${v}';telaRelatorios()">${t}</button>`).join('')}</div>`;
+  const abasRel = `<div class="seg" style="max-width:1000px;overflow-x:auto">${T.map(([v, t]) => `<button class="${relTipo === v ? 'on' : ''}" onclick="relTipo='${v}';relPronto=null;telaRelatorios()">${t}</button>`).join('')}</div>`;
   if (relTipo === 'pedido') return telaPedido(abasRel);
+  if (relTipo === 'prontos') return telaProntos(abasRel);
   $('#main').innerHTML = `
     <div class="pagehead"><h1>Relatórios</h1><div class="actions"><button class="btn" onclick="imprimirRel()">🖨 Imprimir / PDF</button><button class="btn" onclick="csvRel()">⬇ Planilha</button></div></div>
     ${abasRel}
@@ -3027,6 +3067,57 @@ async function telaRelatorios() {
     </div>
     <div id="rel_body"><p class="muted">Gerando…</p></div>`;
   gerarRel();
+}
+function abrirPronto(id) { relPronto = id; telaRelatorios(); }
+function telaProntos(abasRel) {
+  const rp = RP.find((x) => x.id === relPronto);
+  if (!rp) {
+    relAtual = null;
+    const grupos = [...new Set(RP.map((x) => x.g))];
+    $('#main').innerHTML = `<div class="pagehead"><h1>Relatórios</h1></div>${abasRel}
+      <p class="hint" style="margin-top:-6px">Escolha o relatório que precisa. Ele abre na tela, e você pode <b>imprimir / salvar em PDF</b> ou baixar em planilha só aquele relatório.</p>
+      ${grupos.map((g) => `<div class="card"><h3 style="margin-top:0">${g}</h3><div class="rp-grid">${RP.filter((x) => x.g === g).map((x) => `<button class="rp-item" onclick="abrirPronto('${x.id}')"><span class="rp-ic">${x.ic}</span><span><b>${esc(x.nome)}</b><small>${esc(x.desc)}</small></span></button>`).join('')}
+        ${g.includes('Estoque') ? `<button class="rp-item" onclick="relTipo='pedido';telaRelatorios()"><span class="rp-ic">📝</span><span><b>Pedido de compra</b><small>Monte o pedido para o fornecedor (PDF ou WhatsApp).</small></span></button>` : ''}</div></div>`).join('')}`;
+    return;
+  }
+  const sel = (k, opts) => `<select onchange="relPF.${k}=this.value;gerarRel()">${opts.map(([v, t]) => `<option value="${esc(String(v))}" ${String(relPF[k]) === String(v) ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select>`;
+  const fx = {
+    cliente: () => sel('cliente', [['', rp.precisa ? '— escolha o cliente —' : 'Todos os clientes'], ...(rp.precisa ? [] : [['0', 'Consumidor (sem cadastro)']]), ...clientes.slice().sort((a, b) => a.nome.localeCompare(b.nome)).map((c) => [c.id, c.nome])]),
+    itemTipo: () => sel('itemTipo', [['', 'Produtos e serviços'], ['produto', 'Só produtos'], ['servico', 'Só serviços']]),
+    categoria: () => sel('categoria', [['', 'Todas as categorias'], ...catsFinProd().map((c) => [c, c])]),
+    banco: () => sel('banco', [['', 'Todas as contas / bancos'], ...bancos.map((b) => [b.id, b.nome])]),
+    situacao: () => sel('situacao', [['', 'Todos os produtos'], ['baixo', 'Só estoque baixo / zerado'], ['com', 'Só com estoque']]),
+  };
+  $('#main').innerHTML = `
+    <div class="pagehead"><h1>${rp.ic} ${esc(rp.nome)}</h1><div class="actions"><button class="btn" onclick="relPronto=null;telaRelatorios()">← Todos os relatórios</button><button class="btn btn-primary" onclick="imprimirRel()">🖨 Imprimir / PDF</button><button class="btn" onclick="csvRel()">⬇ Planilha</button></div></div>
+    ${abasRel}
+    <div class="card filtros">
+      ${rp.semPer ? `<span class="muted">Situação de hoje (${dataBR(hojeISO())})</span>` : `
+      <label style="flex-direction:row;align-items:center;gap:6px">De <input type="date" value="${relFil.ini}" style="width:auto" onchange="relFil.ini=this.value;gerarRel()"></label>
+      <label style="flex-direction:row;align-items:center;gap:6px">até <input type="date" value="${relFil.fim}" style="width:auto" onchange="relFil.fim=this.value;gerarRel()"></label>
+      <div class="actions">${[['mes', 'Este mês'], ['mesant', 'Mês passado'], ['30', '30 dias'], ['ano', 'Este ano']].map(([q, t]) => `<button class="btn btn-sm" onclick="relPeriodo('${q}')">${t}</button>`).join('')}</div>`}
+      ${rp.f.map((k) => fx[k]()).join('')}
+    </div>
+    ${rp.obsPer ? `<p class="hint" style="margin-top:-6px">${rp.obsPer}</p>` : ''}
+    <div id="rel_body"><p class="muted">Gerando…</p></div>`;
+  gerarRel();
+}
+async function gerarPronto() {
+  const rp = RP.find((x) => x.id === relPronto);
+  if (rp.precisa === 'cliente' && !relPF.cliente) return { titulo: rp.nome, resumo: [], secoes: [], vazio: '👆 Escolha o cliente acima para gerar o extrato.' };
+  const pf = Object.fromEntries(rp.f.map((k) => [k, relPF[k]]).filter(([, v]) => v !== '' && v != null));
+  const bak = relFil;
+  relFil = { ...RF0, ini: bak.ini, fim: bak.fim, ...(rp.fix || {}), ...pf };
+  let r; try { r = await RELB[rp.b](); } finally { relFil = bak; }
+  const secoes = rp.sec.map((t) => r.secoes.find((x) => x.titulo === t)).filter(Boolean);
+  const resumo = rp.res === null ? r.resumo : (r.resumo || []).filter(([l]) => rp.res.includes(l)).sort((a, b) => rp.res.indexOf(a[0]) - rp.res.indexOf(b[0]));
+  const fd = [];
+  if (pf.cliente) fd.push('Cliente: ' + (pf.cliente === '0' ? 'Consumidor (sem cadastro)' : cli(+pf.cliente)?.nome || ''));
+  if (pf.categoria) fd.push('Categoria: ' + pf.categoria);
+  if (pf.itemTipo) fd.push(pf.itemTipo === 'produto' ? 'Só produtos' : 'Só serviços');
+  if (pf.banco) fd.push('Conta: ' + nomeBanco(+pf.banco));
+  if (pf.situacao) fd.push(pf.situacao === 'baixo' ? 'Só estoque baixo / zerado' : 'Só com estoque');
+  return { titulo: rp.nome, resumo, secoes, filtros: fd.join(' · '), semPer: rp.semPer, um: secoes.length === 1 };
 }
 function catsFinProd() { return [...new Set(produtos.map((p) => p.categoria).filter(Boolean))].sort((a, b) => a.localeCompare(b)); }
 const isoMais1 = (iso) => { const d = inicioDia(iso); d.setDate(d.getDate() + 1); return d.toISOString(); };
@@ -3234,13 +3325,15 @@ async function gerarRel() {
   const el = $('#rel_body'); if (!el) return;
   el.innerHTML = '<p class="muted">Gerando…</p>';
   try {
-    relAtual = await ({ vendas: relVendas, estoque: relEstoque, caixa: relCaixa, contas: relContas })[relTipo]();
+    if (relTipo === 'prontos') relAtual = await gerarPronto();
+    else { relAtual = await RELB[relTipo](); relAtual.secoes = relAtual.secoes.filter((x) => !x.pronto); }
     el.innerHTML = renderRel(relAtual);
   } catch (e) { erro(e); el.innerHTML = '<p class="muted">Não foi possível gerar o relatório.</p>'; }
 }
 function renderRel(r) {
+  if (r.vazio) return `<div class="alert info">${r.vazio}</div>`;
   return `${r.resumo?.length ? `<div class="kpis">${r.resumo.map(([l, v, cor]) => `<div class="kpi"><small>${esc(l)}</small><b style="${cor ? 'color:' + cor : ''}">${v}</b></div>`).join('')}</div>` : ''}
-    ${r.secoes.map((s) => `<div class="card"><h3 style="margin-top:0">${esc(s.titulo)}</h3>${s.linhas.length ? `<table class="tbl"><thead><tr>${s.cab.map((c, i) => `<th class="${s.num?.includes(i) ? 'num' : ''}">${esc(c)}</th>`).join('')}</tr></thead><tbody>
+    ${r.secoes.map((s, si) => `<div class="card"><h3 style="margin-top:0;display:flex;align-items:center;gap:8px"><span style="flex:1">${esc(s.titulo)}</span>${s.linhas.length ? `<button class="btn btn-sm" title="Imprimir só esta parte" onclick="imprimirRel(${si})">🖨 Imprimir só esta</button>` : ''}</h3>${s.obs ? `<p class="hint" style="margin-top:-6px">${s.obs}</p>` : ''}${s.linhas.length ? `<table class="tbl"><thead><tr>${s.cab.map((c, i) => `<th class="${s.num?.includes(i) ? 'num' : ''}">${esc(c)}</th>`).join('')}</tr></thead><tbody>
       ${s.linhas.map((l) => `<tr>${l.map((v, i) => `<td class="${s.num?.includes(i) ? 'num' : ''}" data-l="${esc(s.cab[i])}">${i === 0 ? `<span class="pn">${esc(v)}</span>` : esc(v)}</td>`).join('')}</tr>`).join('')}
       ${s.total ? `<tr>${s.total.map((v, i) => `<td class="${s.num?.includes(i) ? 'num' : ''}" data-l="${esc(s.cab[i])}"><b>${esc(v)}</b></td>`).join('')}</tr>` : ''}
       </tbody></table>` : '<p class="muted">Nada neste período.</p>'}</div>`).join('')}`;
@@ -3271,9 +3364,27 @@ async function relVendas() {
   const ord = (a) => a.sort((x, y) => y[1].fat - x[1].fat);
   const cab = (n) => [n, 'Qtd itens', 'Faturamento', 'Custo', 'Lucro', 'Margem'];
   const N = [1, 2, 3, 4, 5];
+  const listaV = [...new Map(vend.map((x) => [x.v.id, x.v])).values()];
+  const cusP = vP.reduce((s, x) => s + x.cus, 0);
+  const mv = agrupa(vP, (x) => x.nome, ['qtd', 'fat', 'cus']).sort((a, b) => b[1].qtd - a[1].qtd || b[1].fat - a[1].fat);
+  let antV = null;
+  const detalhe = vend.map((x) => { const nova = x.v.id !== antV; antV = x.v.id;
+    return [nova ? '#' + x.v.id : '', nova ? dataBR(x.v.data) : '', nova ? x.v.cliente_nome : '', (x.svc ? 'Serviço: ' : '') + x.nome, x.qtd, brl(x.qtd ? x.fat / x.qtd : 0), brl(x.fat)]; });
+  // contas em aberto do cliente escolhido (para o extrato)
+  let abCli = null;
+  if (relFil.cliente && relFil.cliente !== '0') {
+    const cid = +relFil.cliente, c = cli(cid);
+    const [idsV, cts] = await Promise.all([
+      fetchAll(() => sb.from('vendas').select('id').eq('cliente_id', cid)),
+      fetchAll(() => sb.from('contas').select('*').eq('tipo', 'receber').is('pago_em', null).order('vencimento')),
+    ]);
+    const ids = new Set(idsV.map((x) => x.id));
+    abCli = cts.filter((k) => k.cliente_id === cid || ids.has(k.venda_id) || (c && k.pessoa && norm(k.pessoa) === norm(c.nome)));
+  }
+  const smAb = (abCli || []).reduce((s, k) => s + restConta(k), 0);
   return {
     titulo: 'Relatório de vendas',
-    resumo: [['Vendas', nV], ['Faturamento', brl(fat)], ['Custo das mercadorias', brl(cus)], ['Lucro das vendas', brl(fat - cus), 'var(--ok)'], ['Margem sobre o custo', pctFmt(margemPor(cus, fat))],
+    resumo: [...(abCli ? [['Em aberto (deve)', brl(smAb), smAb > 0 ? 'var(--bad)' : '']] : []), ['Vendas', nV], ['Faturamento', brl(fat)], ['Custo das mercadorias', brl(cus)], ['Lucro das vendas', brl(fat - cus), 'var(--ok)'], ['Margem sobre o custo', pctFmt(margemPor(cus, fat))],
       ['Ticket médio', brl(nV ? fat / nV : 0)], ['Faturamento em produtos', brl(fatP)], ['Faturamento em serviços', brl(fatS)], ['Produtos vendidos (un)', vP.reduce((s, x) => s + x.qtd, 0)], ['Serviços feitos', vS.reduce((s, x) => s + x.qtd, 0)], ['Custo das saídas sem venda', brl(cSai), 'var(--bad)'], ['Lucro real', brl(fat - cus - cSai), fat - cus - cSai < 0 ? 'var(--bad)' : 'var(--ok)']],
     secoes: [
       { titulo: 'Produtos x serviços', cab: cab('Tipo'), num: N, linhas: ord(agrupa(vend, (x) => (x.svc ? 'Serviços' : 'Produtos'), ['qtd', 'fat', 'cus'])).map(linha) },
@@ -3290,7 +3401,16 @@ async function relVendas() {
       { titulo: 'Por vendedor', cab: cab('Vendedor'), num: N, linhas: ord(agrupa(vend, (x) => x.v.vendedor || '—', ['qtd', 'fat', 'cus'])).map(linha) },
       { titulo: 'Saídas sem venda', cab: ['Produto', 'Qtd', 'Custo (despesa)'], num: [1, 2], linhas: agrupa(sai, (x) => x.nome, ['qtd', 'cus']).map(([k, o]) => [k, o.qtd, brl(o.cus)]) },
       { titulo: 'Lista de vendas', cab: ['Venda', 'Data', 'Cliente', 'Pagamento', 'Total'], num: [4],
-        linhas: [...new Map(vend.map((x) => [x.v.id, x.v])).values()].map((v) => ['#' + v.id, dataHoraBR(v.data), v.cliente_nome, v.forma_pagamento || '', brl(v.total)]) },
+        linhas: listaV.map((v) => ['#' + v.id, dataHoraBR(v.data), v.cliente_nome, v.forma_pagamento || '', brl(v.total)]),
+        total: listaV.length ? ['TOTAL', listaV.length + ' venda(s)', '', '', brl(listaV.reduce((s, v) => s + Number(v.total), 0))] : null },
+      { titulo: 'Mais vendidos', pronto: true, cab: ['Posição', 'Produto', 'Qtd vendida', 'Faturamento', 'Custo', 'Lucro', '% do faturamento'], num: [2, 3, 4, 5, 6],
+        linhas: mv.map(([k, o], i) => [i + 1 + 'º', k, o.qtd, brl(o.fat), brl(o.cus), brl(o.fat - o.cus), pctFmt(fatP ? o.fat / fatP * 100 : 0)]),
+        total: mv.length ? ['', 'TOTAL', vP.reduce((s, x) => s + x.qtd, 0), brl(fatP), brl(cusP), brl(fatP - cusP), ''] : null },
+      { titulo: 'Vendas detalhadas (com itens)', pronto: true, cab: ['Venda', 'Data', 'Cliente', 'Item', 'Qtd', 'Preço un.', 'Subtotal'], num: [4, 5, 6], linhas: detalhe,
+        total: detalhe.length ? ['TOTAL', listaV.length + ' venda(s)', '', '', vend.reduce((s, x) => s + x.qtd, 0), '', brl(fat)] : null },
+      ...(abCli ? [{ titulo: 'Contas em aberto do cliente', pronto: true, cab: ['Descrição', 'Vencimento', 'Valor', 'Já pago', 'Falta', 'Situação'], num: [2, 3, 4],
+        linhas: abCli.map((k) => [k.descricao + (k.parcela ? ` (${k.parcela})` : ''), dataBR(k.vencimento), brl(k.valor), brl(k.valor_pago || 0), brl(restConta(k)), diasAte(k.vencimento) < 0 ? `Vencida há ${-diasAte(k.vencimento)} dia(s)` : 'A vencer']),
+        total: abCli.length ? ['TOTAL', '', '', '', brl(smAb), ''] : null }] : []),
     ],
   };
 }
@@ -3324,6 +3444,10 @@ async function relEstoque() {
   });
   const repL = [...rep.values()].map((o) => ({ ...o, q: o.vend + o.sai, cr: (o.vend + o.sai) * cu(o.p) })).sort((a, b) => b.cr - a.cr);
   const repCusto = repL.reduce((s, o) => s + o.cr, 0), repFat = repL.reduce((s, o) => s + o.fat, 0);
+  const saiu = (id) => { const o = rep.get(id); return o ? o.vend + o.sai : 0; };
+  const sug = (p) => Math.max(0, Math.max(Number(p.estoque_minimo) || 0, saiu(p.id)) - Math.max(0, p.estoque));
+  const baixos = ps.filter((p) => p.estoque <= 0 || (p.estoque_minimo > 0 && p.estoque <= p.estoque_minimo)).sort((a, b) => a.estoque - b.estoque || saiu(b.id) - saiu(a.id) || a.nome.localeCompare(b.nome));
+  const folha = ps.slice().sort((a, b) => (a.categoria || '').localeCompare(b.categoria || '') || a.nome.localeCompare(b.nome));
   return {
     titulo: 'Relatório de estoque',
     resumo: [['Custo para repor o que saiu no período', brl(repCusto), 'var(--bad)'], ['Valor vendido desses produtos', brl(repFat), 'var(--ok)'], ['Produtos', ps.length], ['Unidades em estoque', tq], ['Estoque a preço de custo', brl(tc)], ['Estoque a preço de atacado', brl(ta)], ['Estoque a preço de varejo', brl(tv)], ['Lucro potencial (varejo)', brl(tv - tc), 'var(--ok)'],
@@ -3332,6 +3456,12 @@ async function relEstoque() {
       { titulo: 'Reposição — produtos que saíram no período (quanto custa repor)', cab: ['Produto', 'Vendidos', 'Saídas sem venda', 'Total que saiu', 'Valor vendido', 'Custo un. (hoje)', 'Custo para repor', 'Estoque hoje'], num: [1, 2, 3, 4, 5, 6, 7],
         linhas: repL.map((o) => [o.p.nome, o.vend, o.sai, o.q, brl(o.fat), brl(cu(o.p)), brl(o.cr), o.p.estoque]),
         total: repL.length ? ['TOTAL', repL.reduce((s, o) => s + o.vend, 0), repL.reduce((s, o) => s + o.sai, 0), repL.reduce((s, o) => s + o.q, 0), brl(repFat), '', brl(repCusto), ''] : null },
+      { titulo: 'Estoque baixo / zerado', pronto: true, obs: 'Sugestão de compra = o maior entre o estoque mínimo e o que saiu no período, menos o que você tem hoje.',
+        cab: ['Produto', 'Categoria', 'Estoque', 'Mínimo', 'Saiu no período', 'Comprar (sugestão)', 'Custo un.', 'Custo da compra'], num: [2, 3, 4, 5, 6, 7],
+        linhas: baixos.map((p) => [p.nome, p.categoria || '', p.estoque, p.estoque_minimo || 0, saiu(p.id), sug(p), brl(cu(p)), brl(sug(p) * cu(p))]),
+        total: baixos.length ? ['TOTAL', baixos.length + ' produto(s)', '', '', baixos.reduce((s, p) => s + saiu(p.id), 0), baixos.reduce((s, p) => s + sug(p), 0), '', brl(baixos.reduce((s, p) => s + sug(p) * cu(p), 0))] : null },
+      { titulo: 'Folha de contagem', pronto: true, folha: [4, 5], cab: ['Produto', 'Categoria', 'Código', 'No sistema', 'Contado', 'Diferença'], num: [3],
+        linhas: folha.map((p) => [p.nome, p.categoria || '', p.codigo || '', p.estoque, '', '']) },
       { titulo: 'Posição atual do estoque', cab: ['Produto', 'Categoria', 'Qtd', 'Custo un.', 'Custo total', 'Atacado', 'Varejo', 'Varejo total'], num: [2, 3, 4, 5, 6, 7],
         linhas: ps.map((p) => [p.nome, p.categoria || '', p.estoque, brl(cu(p)), brl(Math.max(0, p.estoque) * cu(p)), brl(p.preco_atacado), brl(p.preco_varejo), brl(Math.max(0, p.estoque) * p.preco_varejo)]),
         total: ['TOTAL', '', tq, '', brl(tc), '', '', brl(tv)] },
@@ -3362,10 +3492,18 @@ async function relCaixa() {
   const cats = (t) => agrupa(real.filter((x) => x.tipo === t), (x) => x.categoria || '(sem categoria)', ['valor']).map(([k, o]) => [k, o.valor]).sort((a, b) => b[1] - a[1]);
   const ce = cats('entrada'), cs = cats('saida');
   const meses = agrupa(real.map((x) => ({ ...x, e: x.tipo === 'entrada' ? Number(x.valor) : 0, s: x.tipo === 'saida' ? Number(x.valor) : 0 })), (x) => x.data.slice(0, 7), ['e', 's']);
+  const antTot = bl.reduce((s, b) => s + Number(b.saldo_inicial || 0) + todos.filter((x) => x.banco_id === b.id && x.data < ini).reduce((t, x) => t + sinal(x), 0), 0);
+  const comSaldo = !relFil.catfin; let sdo = antTot;
+  const extr = per.map((x) => { sdo += sinal(x); return [dataBR(x.data), x.descricao, x.categoria || '', nomeBanco(x.banco_id), x.forma || '', x.tipo === 'entrada' ? brl(x.valor) : '', x.tipo === 'saida' ? brl(x.valor) : '', comSaldo ? brl(sdo) : '']; });
+  const eP = per.filter((x) => x.tipo === 'entrada').reduce((s, x) => s + Number(x.valor), 0), sP = per.filter((x) => x.tipo === 'saida').reduce((s, x) => s + Number(x.valor), 0);
   return {
     titulo: 'Relatório de fluxo de caixa' + (bf ? ' — ' + nomeBanco(bf) : ''),
     resumo: [['Entradas', brl(ent), 'var(--ok)'], ['Saídas', brl(sai), 'var(--bad)'], ['Resultado', brl(ent - sai), ent - sai < 0 ? 'var(--bad)' : 'var(--ok)'], ['Saldo final (contas)', brl(porBanco.reduce((s, l) => s + l[5], 0))]],
     secoes: [
+      { titulo: 'Extrato com saldo', pronto: true, obs: bf ? '' : 'Com todas as contas, as transferências entre suas contas aparecem nas duas (saída de uma e entrada na outra).',
+        cab: ['Data', 'Descrição', 'Categoria', 'Conta', 'Forma', 'Entrada', 'Saída', 'Saldo'], num: [5, 6, 7],
+        linhas: [...(comSaldo ? [[dataBR(ini), 'Saldo anterior', '', '', '', '', '', brl(antTot)]] : []), ...extr],
+        total: per.length ? ['TOTAL', '', '', '', '', brl(eP), brl(sP), comSaldo ? brl(sdo) : ''] : null },
       { titulo: 'Por conta / banco', cab: ['Conta', 'Saldo no início', 'Entradas', 'Saídas', 'Saldo no fim'], num: [1, 2, 3, 4], linhas: porBanco.map((l) => l.slice(0, 5)),
         total: porBanco.length > 1 ? ['TOTAL', brl(porBanco.reduce((s, l) => s + num(l[1]), 0)), '', '', brl(porBanco.reduce((s, l) => s + l[5], 0))] : null },
       { titulo: 'Entradas por categoria', cab: ['Categoria', 'Valor', '% das entradas'], num: [1, 2], linhas: ce.map(([k, v]) => [k, brl(v), pctFmt(ent ? v / ent * 100 : 0)]), total: ce.length ? ['TOTAL', brl(ent), ''] : null },
@@ -3401,6 +3539,8 @@ async function relContas() {
     titulo: 'Relatório de contas a pagar e a receber',
     resumo: res,
     secoes: [
+      ...[['receber', 'Contas a receber em aberto'], ['pagar', 'Contas a pagar em aberto']].map(([tp2, tt]) => { const a = ab.filter((c) => c.tipo === tp2);
+        return { titulo: tt, pronto: true, cab, num: [4], linhas: a.map(lin), total: a.length ? ['TOTAL', a.length + ' conta(s)', '', '', brl(sm(a)), ''] : null }; }),
       { titulo: 'Vencidas (todas, até hoje)', cab, num: [4], linhas: venc.map(lin), total: venc.length ? ['TOTAL', '', '', '', brl(sm(venc)), ''] : null },
       { titulo: 'Vencem no período escolhido', cab, num: [4], linhas: noPer.map(lin), total: noPer.length ? ['TOTAL', '', '', '', brl(sm(noPer)), ''] : null },
       { titulo: 'Pagamentos / recebimentos no período (inclui parciais)', cab: ['Descrição', 'Tipo', 'Fornecedor / cliente', 'Data', 'Valor pago', 'Forma'], num: [4],
@@ -3412,24 +3552,66 @@ async function relContas() {
   };
 }
 
-function imprimirRel() {
+function imprimirRel(si) {
   const r = relAtual; if (!r) return;
-  $('#print-area').innerHTML = `<div style="font-family:Arial,sans-serif;font-size:11px">
-    <div style="display:flex;justify-content:space-between;align-items:center;border-bottom:2px solid #333;padding-bottom:8px;margin-bottom:10px">
-      <img src="${LOGO}" style="height:50px"><div style="text-align:right"><b style="font-size:16px">${esc(r.titulo)}</b><br>Período: ${dataBR(relFil.ini)} a ${dataBR(relFil.fim)}<br><small>Gerado em ${dataHoraBR(new Date().toISOString())}</small></div></div>
-    ${r.resumo?.length ? `<table style="margin-bottom:12px"><tr>${r.resumo.map(([l, v]) => `<td style="border:1px solid #bbb;padding:5px"><small>${esc(l)}</small><br><b>${v}</b></td>`).join('')}</tr></table>` : ''}
-    ${r.secoes.filter((s) => s.linhas.length).map((s) => `<h3 style="margin:14px 0 4px;font-size:13px">${esc(s.titulo)}</h3><table><thead><tr>${s.cab.map((c, i) => `<th style="${s.num?.includes(i) ? 'text-align:right' : ''}">${esc(c)}</th>`).join('')}</tr></thead><tbody>
-      ${[...s.linhas, ...(s.total ? [s.total] : [])].map((l, j) => `<tr style="${s.total && j === s.linhas.length ? 'font-weight:bold' : ''}">${l.map((v, i) => `<td style="${s.num?.includes(i) ? 'text-align:right' : ''}">${esc(v)}</td>`).join('')}</tr>`).join('')}</tbody></table>`).join('')}
+  const so = si != null;
+  const secs = so ? [r.secoes[si]] : r.secoes.filter((x) => x.linhas.length);
+  if (!secs.length || !secs.some((x) => x.linhas.length)) return toast('Não há nada para imprimir neste relatório', 'erro');
+  const titulo = so ? secs[0].titulo : r.titulo;
+  const paisagem = Math.max(...secs.map((x) => x.cab.length)) >= 7;
+  const per = r.semPer ? `Situação em ${dataBR(hojeISO())}` : `Período: ${dataBR(relFil.ini)} a ${dataBR(relFil.fim)}`;
+  const resumo = so ? [] : (r.resumo || []);
+  const cor = (c) => (c === 'var(--ok)' ? '#0a7a3d' : c === 'var(--bad)' ? '#c0262d' : c === 'var(--warn)' ? '#b26a00' : '#111');
+  const P = '#print-area ';
+  const folha = secs.some((x) => x.folha);
+  $('#print-area').innerHTML = `<style>
+    @page{size:A4 ${paisagem ? 'landscape' : 'portrait'};margin:11mm}
+    ${P}*{-webkit-print-color-adjust:exact;print-color-adjust:exact}
+    ${P}.rd{font-family:Arial,Helvetica,sans-serif;font-size:11px;color:#111}
+    ${P}.rh{display:flex;align-items:center;gap:14px;border-bottom:3px solid #1f4e9c;padding-bottom:8px;margin-bottom:10px}
+    ${P}.rh img{height:50px}
+    ${P}.rh .rt{flex:1;background:none;box-shadow:none;padding:0;border:0;color:inherit}
+    ${P}.rh h1{font-size:18px;margin:0 0 2px;color:#1f4e9c}
+    ${P}.rh .re{font-size:10px;color:#555}
+    ${P}.rh .rp{text-align:right;font-size:11px;color:#222}
+    ${P}.rk{display:grid;grid-template-columns:repeat(${Math.min(4, Math.max(1, resumo.length))},1fr);gap:6px;margin:0 0 12px}
+    ${P}.rk div{border:1px solid #c9d3e3;border-radius:6px;padding:6px 8px;background:#f3f6fb}
+    ${P}.rk small{display:block;font-size:9px;text-transform:uppercase;color:#555;letter-spacing:.03em}
+    ${P}.rk b{font-size:14px}
+    ${P}h2{font-size:12.5px;margin:14px 0 5px;color:#1f4e9c;border-left:4px solid #1f4e9c;padding-left:6px;text-transform:uppercase;letter-spacing:.03em}
+    ${P}table{width:100%;border-collapse:collapse;margin-bottom:6px}
+    ${P}thead{display:table-header-group}
+    ${P}th{background:#1f4e9c;color:#fff;font-size:9.5px;text-transform:uppercase;padding:5px 6px;text-align:left;border:0}
+    ${P}td{padding:4px 6px;border-bottom:1px solid #dde3ec;text-align:left}
+    ${P}tr:nth-child(even) td{background:#f4f7fb}
+    ${P}tr.tot td{font-weight:bold;border-top:2px solid #1f4e9c;background:#e6edf8}
+    ${P}tr{page-break-inside:avoid}
+    ${P}th.n,${P}td.n{text-align:right;white-space:nowrap}
+    ${P}td.c{border:1px solid #888;background:#fff!important;min-width:70px;height:18px}
+    ${P}.ass{display:flex;gap:40px;margin-top:30px}${P}.ass div{flex:1;border-top:1px solid #333;padding-top:3px;text-align:center;font-size:10px}
+    ${P}.rf{margin-top:14px;border-top:1px solid #aaa;padding-top:5px;font-size:9px;color:#666;display:flex;justify-content:space-between}
+  </style>
+  <div class="rd">
+    <div class="rh"><img src="${LOGO}"><div class="rt"><h1>${esc(titulo)}</h1><div class="re">${esc(cfg.razao || cfg.empresa || '')}${cfg.cnpj ? ' · CNPJ ' + esc(cfg.cnpj) : ''}${cfg.fone ? ' · ' + esc(cfg.fone) : ''}</div></div>
+      <div class="rp"><b>${per}</b>${r.filtros ? `<br>${esc(r.filtros)}` : ''}</div></div>
+    ${resumo.length ? `<div class="rk">${resumo.map(([l, v, c]) => `<div><small>${esc(l)}</small><b style="color:${cor(c)}">${esc(String(v))}</b></div>`).join('')}</div>` : ''}
+    ${secs.map((x) => `${so || (r.um && secs.length === 1) ? '' : `<h2>${esc(x.titulo)}</h2>`}
+      <table><thead><tr>${x.cab.map((c, i) => `<th class="${x.num?.includes(i) ? 'n' : ''}">${esc(c)}</th>`).join('')}</tr></thead><tbody>
+      ${x.linhas.map((l) => `<tr>${l.map((v, i) => `<td class="${x.num?.includes(i) ? 'n' : ''}${x.folha?.includes(i) ? ' c' : ''}">${esc(String(v ?? ''))}</td>`).join('')}</tr>`).join('')}
+      ${x.total ? `<tr class="tot">${x.total.map((v, i) => `<td class="${x.num?.includes(i) ? 'n' : ''}">${esc(String(v ?? ''))}</td>`).join('')}</tr>` : ''}
+      </tbody></table>`).join('')}
+    ${folha ? `<div class="ass"><div>Contado por</div><div>Data da contagem</div><div>Conferido por</div></div>` : ''}
+    <div class="rf"><span>${esc(cfg.razao || cfg.empresa || '')} — gerado em ${dataHoraBR(new Date().toISOString())}</span><span>Relatório sem valor fiscal</span></div>
   </div>`;
   window.print();
 }
 function csvRel() {
   const r = relAtual; if (!r) return;
   const q = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
-  const out = [[r.titulo], [`Período: ${dataBR(relFil.ini)} a ${dataBR(relFil.fim)}`], []];
+  const out = [[r.titulo], [r.semPer ? `Situação em ${dataBR(hojeISO())}` : `Período: ${dataBR(relFil.ini)} a ${dataBR(relFil.fim)}`], ...(r.filtros ? [[r.filtros]] : []), []];
   (r.resumo || []).forEach(([l, v]) => out.push([l, v]));
   r.secoes.forEach((s) => { out.push([], [s.titulo], s.cab); s.linhas.forEach((l) => out.push(l)); if (s.total) out.push(s.total); });
-  baixar(`relatorio-${relTipo}-${relFil.ini}-a-${relFil.fim}.csv`, '﻿' + out.map((l) => l.map(q).join(';')).join('\r\n'), 'text/csv;charset=utf-8');
+  baixar(`relatorio-${relTipo === 'prontos' ? relPronto : relTipo}-${relFil.ini}-a-${relFil.fim}.csv`, '﻿' + out.map((l) => l.map(q).join(';')).join('\r\n'), 'text/csv;charset=utf-8');
 }
 
 /* ====================== CONFIGURAÇÕES ====================== */
