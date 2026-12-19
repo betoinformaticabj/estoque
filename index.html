@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex,nofollow">
-<!-- versão 2026-12-09a -->
+<!-- versão 2026-12-19a -->
 <title>Estoque · Beto Informática</title>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
@@ -459,12 +459,13 @@ async function recarregarProdutos() {
 
 /* ====================== estrutura ====================== */
 const ABAS = [
-  { id: 'painel', nome: 'Painel', ic: '📊' },
+  { id: 'painel', nome: 'Painel', ic: '📊', admin: true },
   { id: 'vender', nome: 'Vender', ic: '🛒' },
+  { id: 'os', nome: 'Orçamentos', ic: '📋' },
   { id: 'produtos', nome: 'Produtos', ic: '📦' },
-  { id: 'servicos', nome: 'Serviços', ic: '🔧' },
+  { id: 'servicos', nome: 'Serviços', ic: '🔧', admin: true },
   { id: 'entrada', nome: 'Entrada', ic: '📥', admin: true },
-  { id: 'clientes', nome: 'Clientes', ic: '👥' },
+  { id: 'clientes', nome: 'Clientes', ic: '👥', admin: true },
   { id: 'vendas', nome: 'Vendas', ic: '📈' },
   { id: 'recibos', nome: 'Recibos', ic: '🧾' },
   { id: 'financeiro', nome: 'Financeiro', ic: '💰', admin: true },
@@ -482,11 +483,11 @@ function renderShell() {
 }
 function ir(id) {
   const a = ABAS.find((x) => x.id === id);
-  if (!a || (a.admin && !isAdmin)) id = 'painel';
+  if (!a || (a.admin && !isAdmin)) id = isAdmin ? 'painel' : 'vender';
   aba = id;
   document.querySelectorAll('.tabs button').forEach((b) => b.classList.toggle('on', b.dataset.aba === id));
   const m = $('#main'); m.innerHTML = '';
-  ({ painel: telaPainel, vender: telaVender, produtos: telaProdutos, servicos: telaServicos, entrada: telaEntrada, clientes: telaClientes, vendas: telaVendas, recibos: telaRecibos, financeiro: telaFinanceiro, relatorios: telaRelatorios, config: telaConfig })[id]();
+  ({ painel: telaPainel, vender: telaVender, os: telaOS, produtos: telaProdutos, servicos: telaServicos, entrada: telaEntrada, clientes: telaClientes, vendas: telaVendas, recibos: telaRecibos, financeiro: telaFinanceiro, relatorios: telaRelatorios, config: telaConfig })[id]();
   window.scrollTo(0, 0);
 }
 
@@ -1122,6 +1123,7 @@ function telaVender() {
   const sd = ehSaida();
   $('#main').innerHTML = `
     <div class="pagehead"><h1>${sd ? 'Saída sem venda' : 'Nova venda'}</h1>${venda.itens.length ? `<div class="actions"><button class="btn btn-danger" onclick="if(confirm('Limpar?')){venda=vendaNova(venda.tipo);telaVender()}">Limpar</button></div>` : ''}</div>
+    ${venda.os && !sd ? `<div class="alert info" style="margin:0 0 12px">📋 Venda do <b>atendimento / orçamento nº ${venda.os}</b>. Ao finalizar, o atendimento fica como <b>Entregue</b>.</div>` : ''}
     <div class="seg" style="max-width:460px">
       <button class="${sd ? '' : 'on'}" onclick="mudarTipo('venda')">🛒 Venda</button>
       <button class="${sd ? 'on' : ''}" onclick="mudarTipo('saida')">📤 Saída sem venda</button>
@@ -1412,11 +1414,402 @@ async function finalizarVenda() {
   });
   if (error) { b.disabled = false; return erro(error); }
   if (!sd && venda.gar?.on) await garSalvar(venda.gar, data.id, hojeISO());
+  if (!sd && venda.os) { const ro = await sb.rpc('atendimento_virou_venda', { p_atendimento: venda.os, p_venda: data.id }); if (ro.error) erro(ro.error); }
   venda = vendaNova(venda.tipo);
   await recarregarProdutos();
   telaVender();
   toast(sd ? 'Saída registrada ✔' : 'Venda registrada ✔');
   verVenda(data.id, true);
+}
+
+/* ====================== ORÇAMENTOS / ATENDIMENTOS + AGENDA DE LIMPEZA ====================== */
+let osView = 'lista';
+let osFil = { q: '', st: 'abertos' };
+let osCache = [], agCache = [], agBusca = '';
+let os = null;            // atendimento aberto na tela
+let cliCallback = null;   // usado pelo pré-cadastro de cliente
+const OS_AB = ['aguardando', 'orcado', 'aprovado', 'pronto'];
+const OS_ST = {
+  aguardando: ['Aguardando orçamento', 'warn'], orcado: ['Orçado — aguardando o cliente', 'blue'], aprovado: ['Aprovado pelo cliente', 'ok'],
+  pronto: ['Pronto para retirar', 'ok'], entregue: ['Entregue', ''], recusado: ['Recusado', 'bad'],
+};
+const osTag = (st) => `<span class="tag ${OS_ST[st]?.[1] || ''}">${OS_ST[st]?.[0] || st}</span>`;
+const osTotal = (itens) => r2((itens || []).reduce((s, i) => s + (i.qtd ?? i.quantidade) * (i.preco ?? i.preco_unit), 0));
+const maisMeses = (n, base) => { const d = new Date((base || hojeISO()) + 'T12:00:00'); const dia = d.getDate(); d.setMonth(d.getMonth() + n); if (d.getDate() !== dia) d.setDate(0);
+  return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); };
+const PRAZOS_LIMP = [[1, '1 mês'], [2, '2 meses'], [3, '3 meses'], [4, '4 meses'], [6, '6 meses'], [12, '1 ano']];
+const agTag = (iso) => { const d = diasAte(iso); return d < 0 ? `<span class="tag bad">Atrasada há ${-d} dia(s)</span>` : d === 0 ? `<span class="tag warn">É hoje</span>` : `<span class="tag ${d <= 7 ? 'warn' : ''}">Faltam ${d} dia(s)</span>`; };
+
+async function telaOS() {
+  $('#main').innerHTML = `
+    <div class="pagehead"><h1>📋 Orçamentos</h1><div class="actions">
+      <button class="btn btn-primary" onclick="osNovo()">+ Novo atendimento</button>
+      <button class="btn" onclick="formAgenda()">🧹 Agendar limpeza</button></div></div>
+    <div class="seg" style="max-width:520px">
+      <button class="${osView === 'lista' ? 'on' : ''}" onclick="osView='lista';telaOS()">📋 Atendimentos e orçamentos</button>
+      <button class="${osView === 'agenda' ? 'on' : ''}" onclick="osView='agenda';telaOS()">🧹 Agenda de limpeza <span id="ag_n"></span></button>
+    </div>
+    <div id="os_body"><p class="muted">Carregando…</p></div>`;
+  await carregarAgenda();
+  if (osView === 'agenda') telaAgenda(); else await listaOS();
+}
+async function carregarAgenda() {
+  const { data, error } = await sb.from('agenda_limpeza').select('*').eq('status', 'aberto').order('data_prevista');
+  agCache = error ? [] : data; if (error) erro(error);
+  const n = agCache.filter((a) => diasAte(a.data_prevista) <= 7).length;
+  if ($('#ag_n')) $('#ag_n').innerHTML = n ? `<span class="tag ${agCache.some((a) => diasAte(a.data_prevista) < 0) ? 'bad' : 'warn'}" style="font-size:11px;padding:1px 7px">${n}</span>` : '';
+}
+async function listaOS() {
+  const { data, error } = await sb.from('atendimentos').select('*, atendimento_itens(quantidade,preco_unit)').order('id', { ascending: false }).limit(1000);
+  if (error) return erro(error);
+  osCache = data;
+  const atras = agCache.filter((a) => diasAte(a.data_prevista) < 0).length, sem = agCache.filter((a) => { const d = diasAte(a.data_prevista); return d >= 0 && d <= 7; }).length;
+  $('#os_body').innerHTML = `
+    ${atras || sem ? `<div class="alert ${atras ? 'bad' : 'warn'}" style="margin:0 0 12px;cursor:pointer" onclick="osView='agenda';telaOS()">🧹 Limpezas: ${atras ? `<b>${atras} atrasada(s)</b>` : ''}${atras && sem ? ' e ' : ''}${sem ? `<b>${sem}</b> nos próximos 7 dias` : ''} — <u>ver a agenda</u></div>` : ''}
+    <div class="card filtros"><input id="os_q" style="flex:1;min-width:220px" placeholder="Buscar por cliente, telefone, equipamento, nº de série ou nº do atendimento…" value="${esc(osFil.q)}" oninput="osFil.q=this.value;renderListaOS()"></div>
+    <div id="os_chips" style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px"></div>
+    <div id="os_l"></div>`;
+  renderListaOS();
+}
+function renderListaOS() {
+  const filtro = (a, st) => st === 'todos' || (st === 'abertos' ? OS_AB.includes(a.status) : a.status === st);
+  const chips = [['abertos', 'Em aberto'], ...Object.entries(OS_ST).map(([k, v]) => [k, v[0]]), ['todos', 'Todos']];
+  $('#os_chips').innerHTML = chips.map(([k, t]) => `<button class="btn btn-sm ${osFil.st === k ? 'btn-primary' : ''}" onclick="osFil.st='${k}';renderListaOS()">${t} (${osCache.filter((a) => filtro(a, k)).length})</button>`).join('');
+  const ws = norm(osFil.q).split(/\s+/).filter(Boolean);
+  const l = osCache.filter((a) => filtro(a, osFil.st) && ws.every((w) => norm(`${a.id} ${a.cliente_nome} ${a.telefone || ''} ${a.equipamento || ''} ${a.numero_serie || ''} ${a.defeito || ''}`).includes(w)));
+  $('#os_l').innerHTML = !l.length ? `<div class="card"><p class="muted" style="margin:0">Nenhum atendimento aqui. Clique em <b>+ Novo atendimento</b> quando um cliente chegar.</p></div>`
+    : `<div class="card" style="padding:0;overflow:auto"><table class="tbl"><thead><tr><th>Nº</th><th>Data</th><th>Cliente</th><th>Equipamento</th><th>Situação</th><th class="num">Orçamento</th></tr></thead><tbody>
+      ${l.map((a) => `<tr style="cursor:pointer" onclick="osAbrir(${a.id})"><td data-l="Nº"><b>${a.id}</b></td><td data-l="Data">${dataBR(a.criado_em)}</td>
+        <td class="pn">${esc(a.cliente_nome)}${a.telefone ? `<br><small>${esc(a.telefone)}</small>` : ''}</td>
+        <td data-l="Equipamento">${esc(a.equipamento || '')}${a.defeito ? `<br><small>${esc(a.defeito.slice(0, 70))}</small>` : ''}</td>
+        <td data-l="Situação">${osTag(a.status)}${a.venda_id ? `<br><small>Venda #${a.venda_id}</small>` : ''}</td>
+        <td class="num" data-l="Orçamento">${a.atendimento_itens.length ? brl(osTotal(a.atendimento_itens)) : '<small class="muted">a definir</small>'}</td></tr>`).join('')}
+      </tbody></table></div>`;
+}
+
+/* ---------- ficha do atendimento ---------- */
+function osNovo(pre = {}) {
+  os = { id: null, cliente_id: null, cliente_nome: '', telefone: '', equipamento: '', numero_serie: '', acessorios: '', defeito: '', laudo: '', observacao: '', status: 'aguardando', validade: '', venda_id: null, itens: [],
+    limp: { on: false, meses: 6, data: maisMeses(6), obs: '', ultima: hojeISO() }, ...pre };
+  telaOSForm();
+}
+async function osAbrir(id) {
+  const [a, it, ag] = await Promise.all([
+    sb.from('atendimentos').select('*').eq('id', id).single(),
+    sb.from('atendimento_itens').select('*').eq('atendimento_id', id).order('id'),
+    sb.from('agenda_limpeza').select('*').eq('atendimento_id', id).eq('status', 'aberto').order('id', { ascending: false }).limit(1),
+  ]);
+  if (a.error) return erro(a.error);
+  if (a.data.cliente_id && !cli(a.data.cliente_id)) clientes = await fetchAll(() => sb.from('clientes').select('*').order('nome'));   // cadastrado em outro computador
+  const g = ag.data?.[0];
+  os = { ...a.data, validade: a.data.validade || '',
+    itens: (it.data || []).map((i) => ({ tipo: i.tipo, pid: i.produto_id, sid: i.servico_id, desc: i.descricao, qtd: i.quantidade, preco: Number(i.preco_unit) })),
+    limp: g ? { on: true, meses: 0, data: g.data_prevista, obs: g.observacao || '', ultima: g.ultima_limpeza || '' } : { on: false, meses: 6, data: maisMeses(6), obs: '', ultima: hojeISO() } };
+  telaOSForm();
+}
+const osTrava = () => !!os.venda_id || (!isAdmin && os.status === 'entregue');
+function telaOSForm() {
+  const tr = osTrava();
+  const stOpts = Object.keys(OS_ST).filter((k) => isAdmin || !['aprovado', 'entregue'].includes(k) || os.status === k);
+  $('#main').innerHTML = `
+    <div class="pagehead"><h1>${os.id ? `Atendimento nº ${os.id}` : 'Novo atendimento'} ${os.id ? osTag(os.status) : ''}</h1><div class="actions">
+      <button class="btn" onclick="telaOS()">← Voltar</button>
+      ${os.id ? `<button class="btn" onclick="osImprimir()">🖨 Imprimir</button><button class="btn" onclick="osWhats()">📲 WhatsApp</button>` : ''}
+      ${isAdmin && os.id && !os.venda_id ? `<button class="btn btn-primary" onclick="osParaVenda()">🛒 Transformar em venda</button>` : ''}</div></div>
+    ${os.venda_id ? `<div class="alert ok" style="margin:0 0 12px">✔ Este atendimento virou a <b>venda #${os.venda_id}</b> e não pode mais ser alterado. <button class="link" onclick="verVenda(${os.venda_id})">ver a venda</button></div>`
+      : tr ? `<div class="alert info" style="margin:0 0 12px">Atendimento entregue — só o administrador pode alterar.</div>` : ''}
+    <fieldset ${tr ? 'disabled' : ''} style="border:0;padding:0;margin:0;min-width:0">
+    <div class="card"><h3 style="margin-top:0">👤 Cliente</h3>
+      <div id="os_cli"></div>
+      <div class="grid2" style="margin-top:10px">
+        <label>Telefone / WhatsApp<input id="os_tel" value="${esc(os.telefone || '')}" oninput="os.telefone=this.value"></label>
+        <label>Situação<select onchange="os.status=this.value">${stOpts.map((k) => `<option value="${k}" ${os.status === k ? 'selected' : ''}>${OS_ST[k][0]}</option>`).join('')}</select></label>
+      </div>
+      ${!isAdmin ? `<p class="hint" style="margin-bottom:0">Aprovar, entregar e transformar em venda é com o administrador.</p>` : ''}
+    </div>
+    <div class="card"><h3 style="margin-top:0">🖨 Equipamento</h3>
+      <div class="grid2">
+        <label>Equipamento<input value="${esc(os.equipamento || '')}" placeholder="Ex.: Impressora Epson L3250" oninput="os.equipamento=this.value"></label>
+        <label>Nº de série<input value="${esc(os.numero_serie || '')}" oninput="os.numero_serie=this.value"></label>
+        <label class="full">Acessórios que ficaram<input value="${esc(os.acessorios || '')}" placeholder="Ex.: fonte, cabo USB, sem cartuchos" oninput="os.acessorios=this.value"></label>
+        <label class="full">Defeito / o que o cliente relatou<textarea rows="2" oninput="os.defeito=this.value">${esc(os.defeito || '')}</textarea></label>
+        <label class="full">Laudo técnico / o que precisa ser feito<textarea rows="2" oninput="os.laudo=this.value">${esc(os.laudo || '')}</textarea></label>
+      </div>
+    </div>
+    <div class="card"><h3 style="margin-top:0">💲 Orçamento</h3>
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><div style="flex:1;min-width:240px">${picker('os_busca', 'Busque o produto ou serviço para o orçamento…')}</div><button class="btn" onclick="osItemAvulso()">+ Item avulso</button></div>
+      <div id="os_itens" style="margin-top:10px"></div>
+      <label style="max-width:240px;margin-top:10px">Validade do orçamento<input type="date" value="${os.validade || ''}" onchange="os.validade=this.value"></label>
+    </div>
+    <div class="card"><h3 style="margin-top:0">🧹 Próxima limpeza</h3><div id="os_limp"></div></div>
+    <div class="card"><label>Observação interna <small>(não sai na impressão)</small><textarea rows="2" oninput="os.observacao=this.value">${esc(os.observacao || '')}</textarea></label>
+      ${os.id ? `<p class="hint" style="margin-bottom:0">Aberto em ${dataHoraBR(os.criado_em)}${os.usuario ? ' por ' + esc(os.usuario) : ''}.</p>` : ''}</div>
+    <div class="actions" style="justify-content:flex-end;margin-bottom:30px">
+      ${isAdmin && os.id && !os.venda_id ? `<button class="btn btn-danger" style="margin-right:auto" onclick="osExcluir()">Excluir</button>` : ''}
+      <button class="btn btn-primary" id="os_go" onclick="osSalvar()" style="font-size:16px;padding:11px 22px">💾 Salvar atendimento</button></div>
+    </fieldset>`;
+  renderOSCli(); renderOSItens(); renderOSLimp();
+  if (!tr) bindPicker('os_busca', (t) => [...buscaServicos(t, 8), ...buscaProdutos(t, 20)], (p) => { osAddItem(p); $('#os_busca').value = ''; });
+}
+function renderOSCli() {
+  const box = $('#os_cli'); if (!box) return;
+  if (os.cliente_nome) {
+    const c = os.cliente_id ? cli(os.cliente_id) : null;
+    box.innerHTML = `<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap"><b style="font-size:17px">${esc(os.cliente_nome)}</b>
+      ${c ? `<span class="tag">${esc([c.documento, c.cidade].filter(Boolean).join(' · ') || 'cadastrado')}</span>` : `<span class="tag warn">sem cadastro</span>`}
+      ${osTrava() ? '' : `<button class="link" onclick="os.cliente_id=null;os.cliente_nome='';renderOSCli()">trocar</button>`}</div>`;
+    return;
+  }
+  box.innerHTML = `<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><div style="flex:1;min-width:240px">${picker('os_cbusca', 'Busque o cliente pelo nome, telefone ou CPF…')}</div>
+    <button class="btn btn-primary" onclick="osNovoCliente()">+ Cadastrar cliente</button></div>
+    <p class="hint" style="margin-bottom:0">Cliente novo? Clique em <b>+ Cadastrar cliente</b> — só o nome é obrigatório.</p>`;
+  bindPicker('os_cbusca', (t) => {
+    const ws = norm(t).split(/\s+/).filter(Boolean);
+    return clientes.filter((x) => x.ativo && ws.every((w) => norm(`${x.nome} ${x.telefone || ''} ${x.documento || ''} ${x.cidade || ''}`).includes(w))).slice(0, 15)
+      .map((x) => ({ v: x, l: `<b>${esc(x.nome)}</b><br><small>${esc([x.telefone, x.cidade].filter(Boolean).join(' · '))}</small>`, r: '' }));
+  }, (x) => osSetCliente(x));
+}
+function osNovoCliente() {
+  const nome = $('#os_cbusca')?.value?.trim() || '';
+  formCliente(null);
+  cliCallback = (c) => osSetCliente(c);
+  if (nome && $('#cf_nome')) $('#cf_nome').value = nome;
+}
+async function osSetCliente(c) {
+  os.cliente_id = c.id; os.cliente_nome = c.nome;
+  if (!String(os.telefone || '').trim() && c.telefone) { os.telefone = c.telefone; if ($('#os_tel')) $('#os_tel').value = c.telefone; }
+  renderOSCli();
+  if (!os.id) {   // mostra se o cliente já tem equipamento de outra vez
+    const { data } = await sb.from('atendimentos').select('id,equipamento,numero_serie,criado_em').eq('cliente_id', c.id).order('id', { ascending: false }).limit(5);
+    const eq = (data || []).filter((a) => a.equipamento);
+    if (eq.length && $('#os_cli')) $('#os_cli').insertAdjacentHTML('beforeend', `<div class="alert info" style="margin-top:8px">Equipamentos deste cliente de outras vezes:
+      ${eq.map((a) => `<button class="chipbtn" onclick='os.equipamento=${JSON.stringify(a.equipamento)};os.numero_serie=${JSON.stringify(a.numero_serie || '')};telaOSForm()'>${esc(a.equipamento)}${a.numero_serie ? ' · ' + esc(a.numero_serie) : ''}</button>`).join(' ')}</div>`);
+  }
+}
+function osAddItem(p) {
+  if (p.__svc) {
+    const ex = os.itens.find((i) => i.tipo === 'servico' && i.sid === p.id); if (ex) ex.qtd++;
+    else os.itens.push({ tipo: 'servico', sid: p.id, pid: null, desc: p.nome, qtd: 1, preco: Number(p.preco) || 0 });
+  } else {
+    const ex = os.itens.find((i) => i.tipo === 'produto' && i.pid === p.id); if (ex) ex.qtd++;
+    else { const c = os.cliente_id ? cli(os.cliente_id) : null; os.itens.push({ tipo: 'produto', pid: p.id, sid: null, desc: p.nome, qtd: 1, preco: Number(c?.tipo === 'atacado' ? p.preco_atacado : p.preco_varejo) || 0 }); }
+  }
+  renderOSItens();
+}
+function osItemAvulso() { os.itens.push({ tipo: 'servico', sid: null, pid: null, desc: '', qtd: 1, preco: 0 }); renderOSItens(); setTimeout(() => $('#osd_' + (os.itens.length - 1))?.focus(), 30); }
+function renderOSItens() {
+  const box = $('#os_itens'); if (!box) return;
+  if (!os.itens.length) { box.innerHTML = `<p class="muted" style="margin:0">Nenhum item ainda. Pode salvar só a entrada do equipamento e fazer o orçamento depois.</p>`; return; }
+  box.innerHTML = `<div style="overflow:auto"><table class="tbl"><thead><tr><th>Item</th><th class="num" style="width:80px">Qtd</th><th class="num" style="width:130px">Valor un.</th><th class="num">Subtotal</th><th></th></tr></thead><tbody>
+    ${os.itens.map((i, k) => { const p = i.pid ? prod(i.pid) : null; return `<tr>
+      <td>${i.tipo === 'servico' ? `<span class="tag blue" style="font-size:10px">🔧 SERVIÇO</span> ` : ''}<input id="osd_${k}" value="${esc(i.desc)}" placeholder="Descreva o item…" oninput="os.itens[${k}].desc=this.value" style="margin-top:3px">
+        ${p ? `<small class="${p.estoque < i.qtd ? 'bad' : 'muted'}" style="${p.estoque < i.qtd ? 'color:var(--bad)' : ''}">Estoque: ${p.estoque}${p.estoque < i.qtd ? ' — não tem a quantidade toda' : ''}</small>` : ''}</td>
+      <td class="num"><input type="number" min="1" value="${i.qtd}" style="width:70px" oninput="os.itens[${k}].qtd=Math.max(1,parseInt(this.value)||1);osTot()"></td>
+      <td class="num"><input inputmode="decimal" value="${f2(i.preco)}" style="width:110px;text-align:right" oninput="os.itens[${k}].preco=num(this.value);osTot()"></td>
+      <td class="num" id="ost_${k}">${brl(i.qtd * i.preco)}</td>
+      <td><button class="xbtn" title="Remover" onclick="os.itens.splice(${k},1);renderOSItens()">×</button></td></tr>`; }).join('')}
+    </tbody></table></div>
+    <div style="text-align:right;font-size:19px;margin-top:8px">Total do orçamento: <b id="os_tot">${brl(osTotal(os.itens))}</b></div>`;
+}
+function osTot() { os.itens.forEach((i, k) => { if ($('#ost_' + k)) $('#ost_' + k).textContent = brl(i.qtd * i.preco); }); if ($('#os_tot')) $('#os_tot').textContent = brl(osTotal(os.itens)); }
+function renderOSLimp() {
+  const box = $('#os_limp'); if (!box) return; const L = os.limp;
+  box.innerHTML = `<label class="chk" style="margin:0"><input type="checkbox" ${L.on ? 'checked' : ''} onchange="os.limp.on=this.checked;renderOSLimp()"> <b>Agendar a próxima limpeza deste equipamento</b></label>
+    ${L.on ? `<div class="grid2" style="margin-top:8px">
+      <label>Daqui a<select onchange="if(this.value){os.limp.meses=+this.value;os.limp.data=maisMeses(+this.value)}renderOSLimp()">${PRAZOS_LIMP.map(([m, t]) => `<option value="${m}" ${L.meses === m ? 'selected' : ''}>${t}</option>`).join('')}<option value="" ${!PRAZOS_LIMP.some(([m]) => m === L.meses) ? 'selected' : ''}>Escolher a data…</option></select></label>
+      <label>Data da próxima limpeza<input type="date" value="${L.data}" onchange="os.limp.data=this.value;os.limp.meses=0;renderOSLimp()"></label>
+      <label class="full">Observação da limpeza<input value="${esc(L.obs)}" placeholder="Ex.: limpeza preventiva + troca de almofada" oninput="os.limp.obs=this.value"></label>
+    </div><p class="hint" style="margin-bottom:0">Vai aparecer na <b>Agenda de limpeza</b> — ${L.data ? agTag(L.data) : ''}</p>` : ''}`;
+}
+async function osSalvar(quieto) {
+  if (!os.cliente_nome.trim()) { toast('Escolha ou cadastre o cliente', 'erro'); return false; }
+  if (os.itens.some((i) => !String(i.desc || '').trim())) { toast('Tem item do orçamento sem descrição', 'erro'); return false; }
+  if (os.limp.on && !os.limp.data) { toast('Informe a data da próxima limpeza', 'erro'); return false; }
+  const b = $('#os_go'); if (b) b.disabled = true;
+  const { data, error } = await sb.rpc('salvar_atendimento', { p: {
+    id: os.id, cliente_id: os.cliente_id, cliente_nome: os.cliente_nome, telefone: os.telefone, equipamento: os.equipamento, numero_serie: os.numero_serie,
+    acessorios: os.acessorios, defeito: os.defeito, laudo: os.laudo, observacao: os.observacao, status: os.status, validade: os.validade || null, usuario: me?.nome || null,
+    itens: os.itens.map((i) => ({ tipo: i.tipo, produto_id: i.pid || null, servico_id: i.sid || null, descricao: i.desc.trim(), quantidade: i.qtd, preco_unit: r2(i.preco) })),
+    limpeza: os.limp.on ? { data: os.limp.data, obs: os.limp.obs, ultima: os.limp.ultima || hojeISO() } : null,
+  } });
+  if (b) b.disabled = false;
+  if (error) { erro(error); return false; }
+  if (!quieto) toast(os.id ? 'Atendimento salvo ✔' : `Atendimento nº ${data} criado ✔`);
+  await osAbrir(data);
+  return true;
+}
+async function osExcluir() {
+  if (!confirm(`Excluir o atendimento nº ${os.id}? Isso não pode ser desfeito.`)) return;
+  const { error } = await sb.from('atendimentos').delete().eq('id', os.id);
+  if (error) return erro(error);
+  toast('Atendimento excluído'); telaOS();
+}
+async function osParaVenda() {
+  if (!os.itens.length) return toast('O orçamento está sem itens. Adicione os produtos/serviços antes.', 'erro');
+  if (!(await osSalvar(true))) return;
+  if (venda.itens.length && !confirm('Já tem uma venda sendo montada na tela Vender. Trocar pelos itens deste orçamento?')) return;
+  const c = os.cliente_id ? cli(os.cliente_id) : null;
+  venda = vendaNova('venda');
+  venda.cliente = c || null;
+  if (c) { const { data } = await sb.from('precos_cliente').select('*').eq('cliente_id', c.id); (data || []).forEach((x) => venda.precosCli[x.produto_id] = x); }
+  for (const i of os.itens) {
+    if (i.tipo === 'produto' && i.pid && prod(i.pid)) venda.itens.push({ pid: i.pid, qtd: i.qtd, preco: i.preco, hist: [], salvar: false });
+    else venda.itens.push({ svc: true, sid: i.sid || null, desc: i.desc, qtd: i.qtd, preco: i.preco });
+  }
+  venda.obs = `Atendimento / orçamento nº ${os.id}${os.equipamento ? ' — ' + os.equipamento : ''}`;
+  venda.os = os.id;
+  venda.gar.equip = os.equipamento || ''; venda.gar.serie = os.numero_serie || '';
+  ir('vender');
+  toast('Itens do orçamento passados para a venda — confira e finalize');
+}
+function osTextoWhats() {
+  const L = [`*${cfg.empresa || cfg.razao || 'Beto Informática'}*`, `Orçamento / atendimento nº ${os.id} — ${dataBR(os.criado_em)}`, '', `Cliente: ${os.cliente_nome}`];
+  if (os.equipamento) L.push(`Equipamento: ${os.equipamento}${os.numero_serie ? ' (nº série ' + os.numero_serie + ')' : ''}`);
+  if (os.defeito) L.push(`Defeito relatado: ${os.defeito}`);
+  if (os.laudo) L.push(`Laudo: ${os.laudo}`);
+  if (os.itens.length) { L.push('', '*Itens:*'); os.itens.forEach((i) => L.push(`• ${i.qtd}× ${i.desc} — ${brl(i.qtd * i.preco)}`)); L.push('', `*Total: ${brl(osTotal(os.itens))}*`); }
+  else L.push('', 'Orçamento ainda em análise.');
+  if (os.validade) L.push(`Validade do orçamento: ${dataBR(os.validade)}`);
+  if (os.limp.on && os.limp.data) L.push(`Próxima limpeza recomendada: ${dataBR(os.limp.data)}`);
+  return L.join('\n');
+}
+function osWhats() {
+  let n = String(os.telefone || '').replace(/\D/g, '');
+  if (n.length === 10 || n.length === 11) n = '55' + n;
+  window.open(`https://wa.me/${n.length >= 12 ? n : ''}?text=${encodeURIComponent(osTextoWhats())}`, '_blank');
+}
+function osImprimir() {
+  const P = '#print-area ';
+  const linha = (r, v) => v ? `<tr><th>${r}</th><td>${esc(v).replace(/\n/g, '<br>')}</td></tr>` : '';
+  $('#print-area').innerHTML = `<style>
+    @page{size:A4 portrait;margin:12mm}
+    ${P}*{-webkit-print-color-adjust:exact;print-color-adjust:exact}
+    ${P}.od{font-family:Arial,Helvetica,sans-serif;font-size:12px;color:#111}
+    ${P}.oh{display:flex;align-items:center;gap:14px;border-bottom:3px solid #1f4e9c;padding-bottom:8px;margin-bottom:12px}
+    ${P}.oh img{height:56px}${P}.oh .ot{flex:1}${P}.oh h1{font-size:18px;margin:0;color:#1f4e9c}
+    ${P}.oh .oe{font-size:10.5px;color:#444;line-height:1.5}${P}.oh .on{text-align:right;font-size:12px}
+    ${P}.oh .on b{display:block;font-size:20px;color:#1f4e9c}
+    ${P}h2{font-size:12px;margin:14px 0 5px;color:#1f4e9c;border-left:4px solid #1f4e9c;padding-left:6px;text-transform:uppercase;letter-spacing:.03em}
+    ${P}table{width:100%;border-collapse:collapse}
+    ${P}table.kv th{width:28%;text-align:left;background:#eef3fa;font-size:11px;padding:5px 7px;border:1px solid #d5ddea;vertical-align:top}
+    ${P}table.kv td{padding:5px 7px;border:1px solid #d5ddea;text-align:left}
+    ${P}table.it th{background:#1f4e9c;color:#fff;font-size:10px;text-transform:uppercase;padding:5px 7px;text-align:left;border:0}
+    ${P}table.it td{padding:5px 7px;border-bottom:1px solid #dde3ec;text-align:left}
+    ${P}table.it .n{text-align:right;white-space:nowrap}
+    ${P}table.it tr.tot td{font-weight:bold;font-size:14px;border-top:2px solid #1f4e9c;background:#e6edf8}
+    ${P}.ass{display:flex;gap:40px;margin-top:45px}${P}.ass div{flex:1;border-top:1px solid #333;padding-top:4px;text-align:center;font-size:11px}
+    ${P}.of{margin-top:18px;border-top:1px solid #aaa;padding-top:5px;font-size:9.5px;color:#666;display:flex;justify-content:space-between}
+  </style>
+  <div class="od">
+    <div class="oh"><img src="${LOGO}"><div class="ot"><h1>${esc(cfg.razao || cfg.empresa || '')}</h1>
+      <div class="oe">${[cfg.cnpj ? 'CNPJ ' + esc(cfg.cnpj) : '', esc(cfg.fone || ''), esc([cfg.endereco, cfg.cidade].filter(Boolean).join(' — '))].filter(Boolean).join(' · ')}</div></div>
+      <div class="on">${os.itens.length ? 'ORÇAMENTO' : 'ENTRADA DE EQUIPAMENTO'}<b>Nº ${os.id}</b>${dataBR(os.criado_em)}</div></div>
+    <h2>Cliente</h2><table class="kv">${linha('Nome', os.cliente_nome)}${linha('Telefone', os.telefone)}${(() => { const c = os.cliente_id ? cli(os.cliente_id) : null; return c ? linha('CPF / CNPJ', c.documento) + linha('Endereço', [c.endereco, c.cidade].filter(Boolean).join(' — ')) : ''; })()}</table>
+    ${os.equipamento || os.defeito || os.acessorios || os.numero_serie || os.laudo ? `<h2>Equipamento</h2><table class="kv">${linha('Equipamento', os.equipamento)}${linha('Nº de série', os.numero_serie)}${linha('Acessórios que ficaram', os.acessorios)}${linha('Defeito relatado', os.defeito)}${linha('Laudo técnico', os.laudo)}</table>` : ''}
+    ${os.itens.length ? `<h2>Orçamento</h2><table class="it"><thead><tr><th>Item</th><th class="n">Qtd</th><th class="n">Valor un.</th><th class="n">Subtotal</th></tr></thead><tbody>
+      ${os.itens.map((i) => `<tr><td>${esc(i.desc)}</td><td class="n">${i.qtd}</td><td class="n">${brl(i.preco)}</td><td class="n">${brl(i.qtd * i.preco)}</td></tr>`).join('')}
+      <tr class="tot"><td colspan="3">TOTAL</td><td class="n">${brl(osTotal(os.itens))}</td></tr></tbody></table>
+      ${os.validade ? `<p style="margin:6px 0 0">Orçamento válido até <b>${dataBR(os.validade)}</b>.</p>` : ''}` : ''}
+    ${os.limp.on && os.limp.data ? `<p style="margin:12px 0 0">🧹 Próxima limpeza recomendada: <b>${dataBR(os.limp.data)}</b>${os.limp.obs ? ' — ' + esc(os.limp.obs) : ''}</p>` : ''}
+    <div class="ass"><div>Assinatura do cliente</div><div>${esc(cfg.empresa || cfg.razao || '')}</div></div>
+    <div class="of"><span>Situação: ${OS_ST[os.status]?.[0] || ''}</span><span>Impresso em ${dataHoraBR(new Date().toISOString())}</span></div>
+  </div>`;
+  window.print();
+}
+
+/* ---------- agenda de limpeza ---------- */
+function telaAgenda() {
+  $('#os_body').innerHTML = `<div class="card filtros"><input style="flex:1;min-width:220px" placeholder="Buscar cliente, telefone ou equipamento…" value="${esc(agBusca)}" oninput="agBusca=this.value;renderAgenda()"></div><div id="ag_l"></div>`;
+  renderAgenda();
+}
+function renderAgenda() {
+  const ws = norm(agBusca).split(/\s+/).filter(Boolean);
+  const l = agCache.filter((a) => ws.every((w) => norm(`${a.cliente_nome} ${a.telefone || ''} ${a.equipamento || ''}`).includes(w)));
+  const grupos = [['🔴 Atrasadas', l.filter((a) => diasAte(a.data_prevista) < 0)], ['🟡 Próximos 30 dias', l.filter((a) => { const d = diasAte(a.data_prevista); return d >= 0 && d <= 30; })], ['🗓 Mais adiante', l.filter((a) => diasAte(a.data_prevista) > 30)]];
+  $('#ag_l').innerHTML = !l.length ? `<div class="card"><p class="muted" style="margin:0">Nenhuma limpeza agendada${agBusca ? ' com essa busca' : ''}. Agende pelo atendimento (campo <b>Próxima limpeza</b>) ou pelo botão <b>🧹 Agendar limpeza</b>.</p></div>`
+    : grupos.filter(([, g]) => g.length).map(([t, g]) => `<div class="card"><h3 style="margin-top:0">${t} (${g.length})</h3>
+      ${g.map((a) => `<div style="display:flex;gap:10px;align-items:flex-start;flex-wrap:wrap;border-top:1px solid var(--line);padding:10px 0">
+        <div style="flex:1;min-width:220px"><b>${esc(a.cliente_nome)}</b>${a.telefone ? ` <small>· 📞 ${esc(a.telefone)}</small>` : ''}<br>
+          ${a.equipamento ? `<span>${esc(a.equipamento)}</span><br>` : ''}
+          <small>Prevista para <b>${dataBR(a.data_prevista)}</b>${a.ultima_limpeza ? ` · última limpeza ${dataBR(a.ultima_limpeza)}` : ''}${a.atendimento_id ? ` · <button class="link" onclick="osAbrir(${a.atendimento_id})">atendimento nº ${a.atendimento_id}</button>` : ''}</small>
+          ${a.observacao ? `<br><small class="muted">${esc(a.observacao)}</small>` : ''}</div>
+        <div>${agTag(a.data_prevista)}</div>
+        <div class="actions" style="flex-wrap:wrap"><button class="btn btn-sm btn-primary" onclick="limpezaFeita(${a.id})">✔ Limpeza feita</button><button class="btn btn-sm" onclick="formAgenda(${a.id})">📅 Remarcar</button><button class="btn btn-sm" onclick="agAtendimento(${a.id})">📋 Abrir atendimento</button>${isAdmin ? `<button class="btn btn-sm btn-danger" onclick="agCancelar(${a.id})">✖</button>` : ''}</div>
+      </div>`).join('')}</div>`).join('');
+}
+let agEd = null;
+function formAgenda(id) {
+  const a = id ? agCache.find((x) => x.id === id) : null;
+  agEd = a ? { ...a } : { cliente_id: null, cliente_nome: '', telefone: '', equipamento: '', data_prevista: maisMeses(6), ultima_limpeza: '', observacao: '' };
+  openModal(a ? '📅 Remarcar limpeza' : '🧹 Agendar limpeza', `
+    <div class="grid2">
+      <label class="full">Cliente *${a ? `<input value="${esc(a.cliente_nome)}" disabled>` : picker('ag_cli', 'Busque o cliente (ou digite o nome)…')}</label>
+      <label>Telefone<input id="ag_tel" value="${esc(agEd.telefone || '')}"></label>
+      <label>Equipamento<input id="ag_eq" value="${esc(agEd.equipamento || '')}" placeholder="Ex.: Impressora Epson L3250"></label>
+      <label>Data da limpeza *<input type="date" id="ag_dt" value="${agEd.data_prevista}"></label>
+      <label>Atalho<select onchange="if(this.value)$('#ag_dt').value=maisMeses(+this.value)"><option value="">— daqui a… —</option>${PRAZOS_LIMP.map(([m, t]) => `<option value="${m}">${t}</option>`).join('')}</select></label>
+      ${a ? '' : `<label>Última limpeza (se souber)<input type="date" id="ag_ult" value=""></label>`}
+      <label class="full">Observação<input id="ag_obs" value="${esc(agEd.observacao || '')}"></label>
+    </div>`, `<button class="btn" onclick="closeModal()">Cancelar</button><button class="btn btn-primary" id="ag_go" onclick="salvarAgenda(${a ? a.id : 'null'})">Salvar</button>`);
+  if (!a) bindPicker('ag_cli', (t) => {
+    const ws = norm(t).split(/\s+/).filter(Boolean);
+    return clientes.filter((x) => x.ativo && ws.every((w) => norm(`${x.nome} ${x.telefone || ''} ${x.documento || ''}`).includes(w))).slice(0, 12)
+      .map((x) => ({ v: x, l: `<b>${esc(x.nome)}</b><br><small>${esc(x.telefone || '')}</small>`, r: '' }));
+  }, (x) => { agEd.cliente_id = x.id; $('#ag_cli').value = x.nome; if (!$('#ag_tel').value && x.telefone) $('#ag_tel').value = x.telefone; });
+}
+async function salvarAgenda(id) {
+  const nome = id ? agEd.cliente_nome : $('#ag_cli').value.trim();
+  if (!nome) return toast('Informe o cliente', 'erro');
+  if (!id && agEd.cliente_id && cli(agEd.cliente_id)?.nome !== nome) agEd.cliente_id = null;   // digitou outro nome
+  const dt = $('#ag_dt').value; if (!dt) return toast('Informe a data', 'erro');
+  const body = { telefone: $('#ag_tel').value.trim() || null, equipamento: $('#ag_eq').value.trim() || null, data_prevista: dt, observacao: $('#ag_obs').value.trim() || null };
+  $('#ag_go').disabled = true;
+  const r = id ? await sb.from('agenda_limpeza').update(body).eq('id', id)
+    : await sb.from('agenda_limpeza').insert({ ...body, cliente_id: agEd.cliente_id, cliente_nome: nome, ultima_limpeza: $('#ag_ult').value || null, usuario: me?.nome || null });
+  if (r.error) { $('#ag_go').disabled = false; return erro(r.error); }
+  closeModal(); toast(id ? 'Limpeza remarcada ✔' : 'Limpeza agendada ✔');
+  if (aba === 'os') { osView = 'agenda'; telaOS(); }
+}
+function limpezaFeita(id) {
+  const a = agCache.find((x) => x.id === id); if (!a) return;
+  openModal('✔ Limpeza feita — ' + esc(a.cliente_nome), `
+    <p style="margin-top:0">${esc(a.equipamento || '')}</p>
+    <div class="grid2">
+      <label>Data em que foi feita<input type="date" id="lf_dt" value="${hojeISO()}" onchange="lfRecalc()"></label>
+      <div></div>
+      <label class="chk full"><input type="checkbox" id="lf_prox" checked onchange="$('#lf_box').classList.toggle('hide',!this.checked)"> Já agendar a próxima limpeza</label>
+      <div id="lf_box" class="grid2 full" style="margin:0">
+        <label>Daqui a<select id="lf_m" onchange="lfRecalc()">${PRAZOS_LIMP.map(([m, t]) => `<option value="${m}" ${m === 6 ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
+        <label>Próxima limpeza<input type="date" id="lf_nx" value="${maisMeses(6)}"></label>
+      </div>
+    </div>
+    <p class="hint">Se cobrou a limpeza, lance a venda normalmente na tela <b>Vender</b>.</p>`,
+    `<button class="btn" onclick="closeModal()">Cancelar</button><button class="btn btn-primary" id="lf_go" onclick="salvarLimpezaFeita(${id})">Confirmar</button>`);
+}
+function lfRecalc() { $('#lf_nx').value = maisMeses(+$('#lf_m').value, $('#lf_dt').value || hojeISO()); }
+async function salvarLimpezaFeita(id) {
+  const a = agCache.find((x) => x.id === id); const dt = $('#lf_dt').value || hojeISO();
+  const prox = $('#lf_prox').checked, nx = $('#lf_nx').value;
+  if (prox && !nx) return toast('Informe a data da próxima limpeza', 'erro');
+  $('#lf_go').disabled = true;
+  const r = await sb.from('agenda_limpeza').update({ status: 'feito', feito_em: dt }).eq('id', id);
+  if (r.error) { $('#lf_go').disabled = false; return erro(r.error); }
+  if (prox) {
+    const r2_ = await sb.from('agenda_limpeza').insert({ cliente_id: a.cliente_id, cliente_nome: a.cliente_nome, telefone: a.telefone, equipamento: a.equipamento, data_prevista: nx, ultima_limpeza: dt, observacao: a.observacao, atendimento_id: a.atendimento_id, usuario: me?.nome || null });
+    if (r2_.error) erro(r2_.error);
+  }
+  closeModal(); toast(prox ? `Feita ✔ Próxima em ${dataBR(nx)}` : 'Limpeza marcada como feita ✔');
+  osView = 'agenda'; telaOS();
+}
+async function agCancelar(id) {
+  if (!confirm('Tirar esta limpeza da agenda?')) return;
+  const { error } = await sb.from('agenda_limpeza').update({ status: 'cancelado' }).eq('id', id);
+  if (error) return erro(error);
+  toast('Removida da agenda'); osView = 'agenda'; telaOS();
+}
+function agAtendimento(id) {
+  const a = agCache.find((x) => x.id === id); if (!a) return;
+  osNovo({ cliente_id: a.cliente_id, cliente_nome: a.cliente_nome, telefone: a.telefone || '', equipamento: a.equipamento || '', defeito: 'Limpeza programada' + (a.observacao ? ' — ' + a.observacao : '') });
 }
 
 /* ====================== GARANTIA ====================== */
@@ -2138,6 +2531,7 @@ async function mesclarClientes() {
   closeModal(); toast('Clientes mesclados ✔'); if (aba === 'clientes') ir('clientes');
 }
 function formCliente(id, daVenda) {
+  cliCallback = null;
   const c = id ? cli(id) : null;
   openModal(c ? 'Editar cliente' : 'Novo cliente', `
     <div class="grid2">
@@ -2166,6 +2560,7 @@ async function salvarCliente(id, daVenda) {
   if (r.error) { $('#cf_go').disabled = false; return erro(r.error); }
   clientes = await fetchAll(() => sb.from('clientes').select('*').order('nome'));
   closeModal(); toast('Cliente salvo ✔');
+  if (cliCallback) { const cb = cliCallback; cliCallback = null; cb(cli(r.data.id)); return; }
   if (daVenda) trocarCliente(cli(r.data.id)); else if (aba === 'clientes') { listaClientes(); verCliente(r.data.id); }
 }
 async function excluirCliente(id) {
